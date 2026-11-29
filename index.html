@@ -1,0 +1,3037 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>BailePro Live — Gestão de Baile, PDV Turbo & Supabase Realtime</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <!-- React & ReactDOM 18 -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel Standalone -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Supabase JS SDK v2 -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            surface: {
+              bg: 'var(--bg-page)',
+              card: 'var(--bg-card)',
+              subtle: 'var(--bg-subtle)',
+              border: 'var(--border-color)',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg-page: #F1F5F9;
+      --bg-card: #FFFFFF;
+      --bg-subtle: #F8FAFC;
+      --border-color: #CBD5E1;
+      --text-main: #0F172A;
+      --text-muted: #475569;
+    }
+
+    html.dark {
+      --bg-page: #07090E;
+      --bg-card: #0D111A;
+      --bg-subtle: #151B28;
+      --border-color: #1E293B;
+      --text-main: #F8FAFC;
+      --text-muted: #94A3B8;
+    }
+
+    body {
+      background-color: var(--bg-page);
+      color: var(--text-main);
+      font-family: 'Inter', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: var(--bg-subtle); }
+    ::-webkit-scrollbar-thumb { background: #94A3B8; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #D97706; }
+
+    @keyframes pulse-fast {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+    .animate-pulse-fast { animation: pulse-fast 1.2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+
+    @media print {
+      body { background: #ffffff !important; color: #0f172a !important; }
+      .no-print { display: none !important; }
+      .print-card { border: 1px solid #cbd5e1 !important; background: #f8fafc !important; color: #0f172a !important; }
+    }
+  </style>
+</head>
+<body class="bg-surface-bg text-slate-900 dark:text-slate-100 antialiased selection:bg-amber-400 selection:text-slate-950">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+    // =========================================================================
+    // 1. UTILITÁRIOS SEGUROS & FORMATAÇÃO
+    // =========================================================================
+    const safeStorage = {
+      get: (key, fallback) => {
+        try {
+          const raw = window.localStorage.getItem(key);
+          return raw ? JSON.parse(raw) : fallback;
+        } catch (err) {
+          return fallback;
+        }
+      },
+      set: (key, value) => {
+        try {
+          window.localStorage.setItem(key, JSON.stringify(value));
+        } catch (err) {}
+      },
+      remove: (key) => {
+        try { window.localStorage.removeItem(key); } catch (err) {}
+      }
+    };
+
+    const formatBRL = (val) => {
+      const num = Number(val) || 0;
+      return num.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+    };
+
+    const getNowISO = () => {
+      const now = new Date();
+      const offset = now.getTimezoneOffset() * 60000;
+      return new Date(now.getTime() - offset).toISOString().slice(0, 19);
+    };
+
+    const formatDateTime = (isoStr) => {
+      if (!isoStr) return "";
+      const clean = String(isoStr).replace(" ", "T").slice(0, 19);
+      const [datePart, timePart] = clean.split("T");
+      const [y, m, d] = datePart.split("-");
+      return `${d}/${m}/${y} ${timePart || ""}`;
+    };
+
+    // =========================================================================
+    // 2. WRAPPER DE ÍCONES LUCIDE
+    // =========================================================================
+    const Icon = ({ name, size = 20, className = "" }) => {
+      const spanRef = useRef(null);
+      useEffect(() => {
+        if (spanRef.current && window.lucide) {
+          spanRef.current.innerHTML = `<i data-lucide="${name}"></i>`;
+          window.lucide.createIcons({
+            root: spanRef.current,
+            attrs: { width: size, height: size, class: className }
+          });
+        }
+      }, [name, size, className]);
+      return <span ref={spanRef} className="inline-flex items-center justify-center shrink-0" />;
+    };
+
+    // =========================================================================
+    // 3. DADOS INICIAIS (MODO DEMO + SEED PARA SUPABASE)
+    // =========================================================================
+    const ADMIN_PIN = "1234";
+    const DEFAULT_FLOAT = 1000.00;
+
+    const USERS_MOCK = [
+      { id: "usr-admin-1", name: "Rafaela Souza", role: "ADMIN", roleLabel: "Proprietária / Gerência", avatar: "RS", pin: "1234" },
+      { id: "usr-portaria-1", name: "João Mendes", role: "OPERADOR_PORTARIA", roleLabel: "Operador de Portaria", avatar: "JM" },
+      { id: "usr-bar-1", name: "Carlos Silva", role: "OPERADOR_BAR", roleLabel: "Frente de Bar (PDV)", avatar: "CS" }
+    ];
+
+    const INITIAL_EVENTS = [
+      {
+        id: "evt-sab-01", date: "2026-11-28", dayOfWeek: "Sábado",
+        title: "Super Baile com Banda San Marino", band: "Banda San Marino",
+        manager: "Marcos Produtor", whatsapp: "5549999112233", ticketPrice: 35.00,
+        hasDinner: false, dinnerNote: "Ingresso Único (Sem Janta)",
+        bandFee: 4500.00, bandDepositPaid: 2000.00, initialWristbands: 600,
+        portariaInitialFloat: 1000.00, barInitialFloat: 1000.00, status: "Confirmado"
+      },
+      {
+        id: "evt-dom-02", date: "2026-11-29", dayOfWeek: "Domingo",
+        title: "Domingão da Família c/ Janta + Musical Calmon", band: "Musical Calmon",
+        manager: "Cláudio Agenciamento", whatsapp: "5549999445566", ticketPrice: 25.00,
+        hasDinner: true, dinnerNote: "Ingresso Único c/ Janta Inclusa (Arroz c/ Galinha, Polenta e Saladas)",
+        bandFee: 2800.00, bandDepositPaid: 1400.00, initialWristbands: 450,
+        portariaInitialFloat: 1000.00, barInitialFloat: 1000.00, status: "Confirmado"
+      },
+      {
+        id: "evt-sab-03", date: "2026-12-05", dayOfWeek: "Sábado",
+        title: "Noite do Vanerão — Os Monarcas", band: "Os Monarcas",
+        manager: "Escritório Monarcas", whatsapp: "5554999887766", ticketPrice: 40.00,
+        hasDinner: false, dinnerNote: "Ingresso Único (Baile Especial)",
+        bandFee: 6500.00, bandDepositPaid: 3000.00, initialWristbands: 800,
+        portariaInitialFloat: 1000.00, barInitialFloat: 1000.00, status: "Confirmado"
+      }
+    ];
+
+    const INITIAL_INVENTORY = [
+      { id: "inv-brahma", name: "Cerveja Brahma Lata 350ml", category: "Bebidas", unit: "latas", packSize: 12, packLabel: "fardos c/ 12", stock: 840, minStock: 240, costPrice: 3.10 },
+      { id: "inv-skol", name: "Cerveja Skol Lata 350ml", category: "Bebidas", unit: "latas", packSize: 12, packLabel: "fardos c/ 12", stock: 612, minStock: 180, costPrice: 2.95 },
+      { id: "inv-heineken", name: "Heineken Long Neck 330ml", category: "Bebidas", unit: "unid", packSize: 24, packLabel: "caixas c/ 24", stock: 168, minStock: 72, costPrice: 5.40 },
+      { id: "inv-zero", name: "Cerveja Zero Álcool Lata 350ml", category: "Sem Álcool", unit: "latas", packSize: 12, packLabel: "fardos c/ 12", stock: 96, minStock: 36, costPrice: 3.30 },
+      { id: "inv-agua", name: "Água Mineral s/ Gás 500ml", category: "Sem Álcool", unit: "unid", packSize: 12, packLabel: "fardos c/ 12", stock: 210, minStock: 60, costPrice: 1.10 },
+      { id: "inv-coca", name: "Coca-Cola Lata 350ml", category: "Sem Álcool", unit: "latas", packSize: 12, packLabel: "fardos c/ 12", stock: 192, minStock: 60, costPrice: 2.80 },
+      { id: "inv-redbull", name: "Energético Red Bull 250ml", category: "Sem Álcool", unit: "latas", packSize: 24, packLabel: "caixas c/ 24", stock: 96, minStock: 48, costPrice: 6.20 },
+      { id: "inv-smirnoff", name: "Vodka Smirnoff 1000ml (Doses/Combo)", category: "Destilados", unit: "ml", packSize: 1000, packLabel: "garrafas 1L", stock: 14500, minStock: 4000, costPrice: 0.034 },
+      { id: "inv-whisky", name: "Whisky Red Label 1000ml (Doses/Combo)", category: "Destilados", unit: "ml", packSize: 1000, packLabel: "garrafas 1L", stock: 8350, minStock: 3000, costPrice: 0.078 },
+      { id: "inv-gelo", name: "Gelo Filtrado Cubo (Pacote 5kg)", category: "Gelo & Descartáveis", unit: "pcts", packSize: 1, packLabel: "sacos 5kg", stock: 42, minStock: 20, costPrice: 7.50 },
+      { id: "inv-batata", name: "Batata Palito Congelada (Pct 2kg)", category: "Cozinha & Janta", unit: "pcts", packSize: 5, packLabel: "caixas 10kg", stock: 18, minStock: 8, costPrice: 22.00 },
+      { id: "inv-frango", name: "Coxa e Sobrecoxa de Frango (kg)", category: "Cozinha & Janta", unit: "kg", packSize: 20, packLabel: "caixas 20kg", stock: 65, minStock: 30, costPrice: 9.80 },
+      { id: "inv-arroz", name: "Arroz Parboilizado Tipo 1 (Pct 5kg)", category: "Cozinha & Janta", unit: "pcts", packSize: 6, packLabel: "fardos 30kg", stock: 9, minStock: 4, costPrice: 24.50 },
+      { id: "inv-polenta", name: "Farinha de Milho p/ Polenta (kg)", category: "Cozinha & Janta", unit: "kg", packSize: 10, packLabel: "fardos 10kg", stock: 12, minStock: 15, costPrice: 4.50 }
+    ];
+
+    const INITIAL_BAR_PRODUCTS = [
+      { id: "prod-brahma-un", name: "Brahma Lata 350ml", category: "Cervejas", price: 8.00, badge: "1 Lata", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-brahma", qty: 1 }] },
+      { id: "prod-balde-brahma", name: "Balde 5 Brahmas + Gelo", category: "Cervejas", price: 35.00, badge: "Mais Vendido", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-brahma", qty: 5 }, { inventoryId: "inv-gelo", qty: 0.5 }] },
+      { id: "prod-balde-skol", name: "Balde 5 Skol + Gelo", category: "Cervejas", price: 35.00, badge: "5 Latas", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-skol", qty: 5 }, { inventoryId: "inv-gelo", qty: 0.5 }] },
+      { id: "prod-heineken", name: "Heineken Long Neck", category: "Cervejas", price: 12.00, badge: "330ml", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-heineken", qty: 1 }] },
+      { id: "prod-cerveja-zero", name: "Cerveja Zero Álcool Lata", category: "Sem Álcool", price: 8.00, badge: "0.0%", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-zero", qty: 1 }] },
+      { id: "prod-agua", name: "Água Mineral 500ml", category: "Sem Álcool", price: 5.00, badge: "Gelada", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-agua", qty: 1 }] },
+      { id: "prod-coca", name: "Coca-Cola Lata 350ml", category: "Sem Álcool", price: 7.00, badge: "350ml", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-coca", qty: 1 }] },
+      { id: "prod-redbull", name: "Energético Red Bull", category: "Sem Álcool", price: 14.00, badge: "250ml", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-redbull", qty: 1 }] },
+      { id: "prod-combo-vodka", name: "Combo Smirnoff 1L + 4 Red Bull + Gelo", category: "Combos & Doses", price: 130.00, badge: "Garrafa Lacrada", active: true, requiresSealedBottle: true, recipe: [{ inventoryId: "inv-smirnoff", qty: 1000 }, { inventoryId: "inv-redbull", qty: 4 }, { inventoryId: "inv-gelo", qty: 1 }] },
+      { id: "prod-combo-whisky", name: "Combo Red Label 1L + 4 Red Bull + Gelo", category: "Combos & Doses", price: 210.00, badge: "Garrafa Lacrada", active: true, requiresSealedBottle: true, recipe: [{ inventoryId: "inv-whisky", qty: 1000 }, { inventoryId: "inv-redbull", qty: 4 }, { inventoryId: "inv-gelo", qty: 1 }] },
+      { id: "prod-dose-whisky", name: "Dose Whisky Pura (50ml)", category: "Combos & Doses", price: 18.00, badge: "Dose 50ml", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-whisky", qty: 50 }] },
+      { id: "prod-copao-whisky", name: "Copão Whisky (100ml) + Energético + Gelo", category: "Combos & Doses", price: 28.00, badge: "Copão 100ml", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-whisky", qty: 100 }, { inventoryId: "inv-redbull", qty: 1 }, { inventoryId: "inv-gelo", qty: 0.2 }] },
+      { id: "prod-porcao-batata", name: "Porção Batata Frita (500g)", category: "Cozinha & Porções", price: 28.00, badge: "Sábado/Dom", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-batata", qty: 0.35 }] },
+      { id: "prod-janta-extra", name: "Ticket Janta Extra / Repetição", category: "Cozinha & Porções", price: 15.00, badge: "Domingo", active: true, requiresSealedBottle: false, recipe: [{ inventoryId: "inv-frango", qty: 0.35 }, { inventoryId: "inv-arroz", qty: 0.05 }, { inventoryId: "inv-polenta", qty: 0.15 }] }
+    ];
+
+    const INITIAL_TICKETS = [
+      { id: "tkt-1", eventId: "evt-sab-01", qty: 142, unitPrice: 35.00, total: 4970.00, method: "PIX", isCourtesy: false, createdAt: "2026-11-28T23:15:10", operator: "João Mendes" },
+      { id: "tkt-2", eventId: "evt-sab-01", qty: 98, unitPrice: 35.00, total: 3430.00, method: "DINHEIRO", isCourtesy: false, createdAt: "2026-11-28T23:45:22", operator: "João Mendes" },
+      { id: "tkt-3", eventId: "evt-sab-01", qty: 65, unitPrice: 35.00, total: 2275.00, method: "CARTAO", isCourtesy: false, createdAt: "2026-11-29T00:20:05", operator: "João Mendes" },
+      { id: "tkt-4", eventId: "evt-sab-01", qty: 18, unitPrice: 0.00, total: 0.00, method: "CORTESIA", isCourtesy: true, createdAt: "2026-11-28T22:50:00", operator: "João Mendes" },
+      { id: "tkt-5", eventId: "evt-dom-02", qty: 48, unitPrice: 25.00, total: 1200.00, method: "PIX", isCourtesy: false, createdAt: "2026-11-29T19:12:04", operator: "João Mendes" },
+      { id: "tkt-6", eventId: "evt-dom-02", qty: 34, unitPrice: 25.00, total: 850.00, method: "DINHEIRO", isCourtesy: false, createdAt: "2026-11-29T19:35:41", operator: "João Mendes" },
+      { id: "tkt-7", eventId: "evt-dom-02", qty: 12, unitPrice: 25.00, total: 300.00, method: "CARTAO", isCourtesy: false, createdAt: "2026-11-29T19:50:19", operator: "João Mendes" },
+      { id: "tkt-8", eventId: "evt-dom-02", qty: 9, unitPrice: 0.00, total: 0.00, method: "CORTESIA", isCourtesy: true, createdAt: "2026-11-29T19:00:00", operator: "João Mendes" }
+    ];
+
+    const INITIAL_BAR_SALES = [
+      { id: "sale-101", eventId: "evt-sab-01", items: [{ productId: "prod-balde-brahma", name: "Balde 5 Brahmas + Gelo", qty: 85, price: 35.00 }], total: 2975.00, method: "PIX", sourceTag: "Balcão Bar", status: "COMPLETED", createdAt: "2026-11-29T01:10:00", operator: "Carlos Silva" },
+      { id: "sale-102", eventId: "evt-sab-01", items: [{ productId: "prod-combo-vodka", name: "Combo Smirnoff 1L + 4 Red Bull + Gelo", qty: 14, price: 130.00 }], total: 1820.00, method: "CARTAO", sourceTag: "Balcão Bar", status: "COMPLETED", createdAt: "2026-11-29T01:45:12", operator: "Carlos Silva" },
+      { id: "sale-103", eventId: "evt-dom-02", items: [{ productId: "prod-balde-brahma", name: "Balde 5 Brahmas + Gelo", qty: 2, price: 35.00 }], total: 70.00, method: "PIX", sourceTag: "Balcão Bar", status: "COMPLETED", createdAt: "2026-11-29T20:14:33", operator: "Carlos Silva" },
+      { id: "sale-104", eventId: "evt-dom-02", items: [{ productId: "prod-porcao-batata", name: "Porção Batata Frita (500g)", qty: 1, price: 28.00 }, { productId: "prod-coca", name: "Coca-Cola Lata 350ml", qty: 2, price: 7.00 }], total: 42.00, method: "DINHEIRO", sourceTag: "Balcão Bar", status: "COMPLETED", createdAt: "2026-11-29T20:22:09", operator: "Carlos Silva" }
+    ];
+
+    const INITIAL_VARIABLE_EXPENSES = [
+      { id: "exp-v1", eventId: "evt-sab-01", category: "Cachê Banda", description: "Saldo Banda San Marino (Pix)", amount: 2500.00, method: "PIX", date: "2026-11-29" },
+      { id: "exp-v2", eventId: "evt-sab-01", category: "Segurança", description: "Equipe 4 Seguranças Noturnos", amount: 680.00, method: "PIX", date: "2026-11-29" },
+      { id: "exp-v3", eventId: "evt-dom-02", category: "Insumos Janta", description: "Temperos, Verduras e Carvão Janta Domingo", amount: 240.00, method: "DINHEIRO", date: "2026-11-29" },
+      { id: "exp-v4", eventId: "evt-dom-02", category: "Cachê Banda", description: "Saldo Musical Calmon", amount: 1400.00, method: "PIX", date: "2026-11-29" }
+    ];
+
+    const INITIAL_FIXED_EXPENSES = [
+      { id: "fix-1", category: "Aluguel do Barracão / Salão", description: "Aluguel Mensal Galpão de Eventos", amount: 3200.00, dueDate: "2026-11-10", recurrence: "MENSAL", status: "PAGO" },
+      { id: "fix-2", category: "Locação de Som e Iluminação", description: "Locação Fixa Sistema PA + Treliça Luz", amount: 1800.00, dueDate: "2026-11-25", recurrence: "MENSAL", status: "PAGO" },
+      { id: "fix-3", category: "Taxas ECAD (Direitos Autorais)", description: "Guia ECAD Mensal Baile", amount: 640.00, dueDate: "2026-11-30", recurrence: "MENSAL", status: "PENDENTE" },
+      { id: "fix-4", category: "Energia Elétrica, Água e Internet", description: "Celesc + Casan + Fibra Óptica", amount: 920.00, dueDate: "2026-11-28", recurrence: "MENSAL", status: "PENDENTE" },
+      { id: "fix-5", category: "Alvarás, Licenças e Bombeiros (PPCI)", description: "Rateio Mensal Alvará / Vistoria PPCI", amount: 350.00, dueDate: "2026-12-05", recurrence: "MENSAL", status: "PENDENTE" },
+      { id: "fix-6", category: "Contabilidade e Limpeza Predial", description: "Honorários Contábeis + Material Limpeza", amount: 590.00, dueDate: "2026-11-20", recurrence: "MENSAL", status: "PAGO" }
+    ];
+
+    const INITIAL_STAFF = [
+      { id: "stf-1", eventId: "evt-dom-02", name: "João Mendes", role: "Portaria / Bilheteria", dailyRate: 150.00, pixKey: "49999110022", status: "PENDENTE" },
+      { id: "stf-2", eventId: "evt-dom-02", name: "Carlos Silva", role: "Frente de Bar (PDV)", dailyRate: 160.00, pixKey: "carlos.bar@email.com", status: "PENDENTE" },
+      { id: "stf-3", eventId: "evt-dom-02", name: "Dona Tereza & Auxiliar", role: "Cozinha / Janta Domingo", dailyRate: 320.00, pixKey: "045.882.119-00", status: "PAGO" },
+      { id: "stf-4", eventId: "evt-dom-02", name: "Rogério Segurança", role: "Segurança / Apoio", dailyRate: 170.00, pixKey: "49988776655", status: "PENDENTE" }
+    ];
+
+    const INITIAL_CONTACTS = [
+      { id: "cnt-1", name: "Distribuidora Serra Bebidas", category: "Distribuidora", contactName: "Vendedor Paulo", phone: "5549999001122", note: "Entrega sexta-feira até 16h (Consignado disponível)" },
+      { id: "cnt-2", name: "Gelo Polar Express", category: "Fábrica de Gelo", contactName: "Plantão Gelo", phone: "5549999334455", note: "Entrega emergencial sábado até 22h" },
+      { id: "cnt-3", name: "Atacadão & Açougue Bom Preço", category: "Mercado da Janta", contactName: "Gerente Lucas", phone: "5549999667788", note: "Coxa/sobrecoxa e arroz para janta de domingo" },
+      { id: "cnt-4", name: "AudioPro Sonorização", category: "Som & Iluminação", contactName: "Técnico André", phone: "5549999223344", note: "Manutenção mesa de som e iluminação pista" }
+    ];
+
+    const INITIAL_WAITERS = [
+      { id: "wtr-1", name: "Lucas Oliveira", badge: "Pista 01 (Frente Palco)" },
+      { id: "wtr-2", name: "Tiago Santos", badge: "Pista 02 (Lateral Bar)" },
+      { id: "wtr-3", name: "Mateus Costa", badge: "Salão / Mesas" }
+    ];
+
+    const INITIAL_WAITER_LOADS = [
+      {
+        id: "load-501", eventId: "evt-dom-02", waiterId: "wtr-1",
+        waiterName: "Lucas Oliveira", waiterBadge: "Pista 01 (Frente Palco)",
+        changeFloat: 100.00, status: "ACTIVE", createdAt: "2026-11-29T20:05:00",
+        items: [
+          { productId: "prod-brahma-un", name: "Brahma Lata 350ml", price: 8.00, qtyTaken: 20, qtyReturned: 0 },
+          { productId: "prod-agua", name: "Água Mineral 500ml", price: 5.00, qtyTaken: 10, qtyReturned: 0 },
+          { productId: "prod-redbull", name: "Energético Red Bull", price: 14.00, qtyTaken: 6, qtyReturned: 0 }
+        ],
+        settlement: null
+      }
+    ];
+
+    const INITIAL_AUDIT_LOGS = [
+      {
+        id: "log-1000", created_at: "2026-11-29T18:45:00", user_id: "usr-admin-1",
+        user_name: "Rafaela Souza", user_role: "ADMIN", event_id: "evt-dom-02",
+        module: "Caixa", action: "CREATE",
+        description: "Abertura de Caixas: Fundo de Troco R$ 1.000,00 na Portaria e R$ 1.000,00 no Caixa do Bar",
+        old_value: null, new_value: { portaria_float: 1000, bar_float: 1000 }
+      },
+      {
+        id: "log-1001", created_at: "2026-11-29T19:00:05", user_id: "usr-portaria-1",
+        user_name: "João Mendes", user_role: "OPERADOR_PORTARIA", event_id: "evt-dom-02",
+        module: "Portaria", action: "CREATE",
+        description: "Registrou 9x Cortesia / Banda / Equipe (R$ 0,00)",
+        old_value: { total_cortesias: 0 }, new_value: { total_cortesias: 9 }
+      }
+    ];
+
+    // =========================================================================
+    // 4. SCRIPT SQL SUPABASE 100% COMPATÍVEL COM ESTE FRONTEND
+    // =========================================================================
+    const SUPABASE_SQL_SCHEMA = `-- ============================================================================
+-- SCHEMA COMPLETO SUPABASE — BAILEPRO LIVE (PRONTO PARA CONEXÃO DIRETA)
+-- Cole no SQL Editor do Supabase e clique em RUN.
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.users_profile (
+  id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  full_name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('ADMIN', 'OPERADOR_PORTARIA', 'OPERADOR_BAR')),
+  admin_pin TEXT DEFAULT '1234',
+  active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.events (
+  id TEXT PRIMARY KEY,
+  date TEXT NOT NULL,
+  day_of_week TEXT NOT NULL,
+  title TEXT NOT NULL,
+  band TEXT NOT NULL,
+  manager TEXT DEFAULT '',
+  whatsapp TEXT DEFAULT '',
+  ticket_price NUMERIC(10,2) NOT NULL DEFAULT 30.00,
+  has_dinner BOOLEAN NOT NULL DEFAULT false,
+  dinner_note TEXT DEFAULT '',
+  band_fee NUMERIC(10,2) NOT NULL DEFAULT 0,
+  band_deposit_paid NUMERIC(10,2) NOT NULL DEFAULT 0,
+  initial_wristbands INTEGER NOT NULL DEFAULT 500,
+  portaria_initial_float NUMERIC(10,2) NOT NULL DEFAULT 1000.00,
+  bar_initial_float NUMERIC(10,2) NOT NULL DEFAULT 1000.00,
+  status TEXT NOT NULL DEFAULT 'Confirmado',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.inventory (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  pack_size NUMERIC(10,2) NOT NULL DEFAULT 1,
+  pack_label TEXT NOT NULL DEFAULT 'unid',
+  stock NUMERIC(12,2) NOT NULL DEFAULT 0,
+  min_stock NUMERIC(12,2) NOT NULL DEFAULT 10,
+  cost_price NUMERIC(10,4) NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.bar_products (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  price NUMERIC(10,2) NOT NULL,
+  badge TEXT DEFAULT '',
+  active BOOLEAN NOT NULL DEFAULT true,
+  requires_sealed_bottle BOOLEAN NOT NULL DEFAULT false,
+  recipe JSONB NOT NULL DEFAULT '[]'::jsonb
+);
+
+CREATE TABLE IF NOT EXISTS public.tickets (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL REFERENCES public.events(id) ON DELETE CASCADE,
+  qty INTEGER NOT NULL,
+  unit_price NUMERIC(10,2) NOT NULL,
+  total NUMERIC(10,2) NOT NULL,
+  method TEXT NOT NULL,
+  is_courtesy BOOLEAN NOT NULL DEFAULT false,
+  operator TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.bar_sales (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL REFERENCES public.events(id) ON DELETE CASCADE,
+  items JSONB NOT NULL,
+  total NUMERIC(10,2) NOT NULL,
+  method TEXT NOT NULL,
+  source_tag TEXT NOT NULL DEFAULT 'Balcão Bar',
+  status TEXT NOT NULL DEFAULT 'COMPLETED',
+  operator TEXT NOT NULL,
+  refunded_by TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.waiter_loads (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL REFERENCES public.events(id) ON DELETE CASCADE,
+  waiter_id TEXT NOT NULL,
+  waiter_name TEXT NOT NULL,
+  waiter_badge TEXT DEFAULT '',
+  change_float NUMERIC(10,2) NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  items JSONB NOT NULL,
+  settlement JSONB,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.variable_expenses (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL REFERENCES public.events(id) ON DELETE CASCADE,
+  category TEXT NOT NULL,
+  description TEXT NOT NULL,
+  amount NUMERIC(10,2) NOT NULL,
+  method TEXT NOT NULL DEFAULT 'PIX',
+  date TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.fixed_expenses (
+  id TEXT PRIMARY KEY,
+  category TEXT NOT NULL,
+  description TEXT NOT NULL,
+  amount NUMERIC(10,2) NOT NULL,
+  due_date TEXT NOT NULL,
+  recurrence TEXT NOT NULL DEFAULT 'MENSAL',
+  status TEXT NOT NULL DEFAULT 'PENDENTE'
+);
+
+CREATE TABLE IF NOT EXISTS public.staff_schedules (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL REFERENCES public.events(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL,
+  daily_rate NUMERIC(10,2) NOT NULL,
+  pix_key TEXT DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PENDENTE'
+);
+
+CREATE TABLE IF NOT EXISTS public.contacts (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  contact_name TEXT DEFAULT '',
+  phone TEXT DEFAULT '',
+  note TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS public.audit_logs (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  user_role TEXT NOT NULL,
+  event_id TEXT,
+  module TEXT NOT NULL,
+  action TEXT NOT NULL,
+  description TEXT NOT NULL,
+  old_value JSONB,
+  new_value JSONB
+);
+
+-- ============================================================================
+-- POLÍTICAS DE SEGURANÇA (ROW LEVEL SECURITY)
+-- ============================================================================
+ALTER TABLE public.users_profile ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.inventory ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.bar_products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tickets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.bar_sales ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.waiter_loads ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.variable_expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.fixed_expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.staff_schedules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.contacts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+
+-- Leitura/Escrita autenticada para tabelas operacionais
+CREATE POLICY "auth_all_profile" ON public.users_profile FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_events" ON public.events FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_inventory" ON public.inventory FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_products" ON public.bar_products FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_tickets" ON public.tickets FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_sales" ON public.bar_sales FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_waiters" ON public.waiter_loads FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_varexp" ON public.variable_expenses FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_fixexp" ON public.fixed_expenses FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_staff" ON public.staff_schedules FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "auth_all_contacts" ON public.contacts FOR ALL TO authenticated USING (true) WITH CHECK (true);
+
+-- AUDITORIA IMUTÁVEL: Apenas inserção e leitura (SEM UPDATE ou DELETE nem para Admin!)
+CREATE POLICY "audit_insert_only" ON public.audit_logs FOR INSERT TO authenticated WITH CHECK (true);
+CREATE POLICY "audit_select_only" ON public.audit_logs FOR SELECT TO authenticated USING (true);
+
+-- ATIVAR TEMPO REAL (REALTIME) EM TODAS AS TABELAS OPERACIONAIS
+ALTER PUBLICATION supabase_realtime ADD TABLE
+  public.events, public.inventory, public.bar_products, public.tickets,
+  public.bar_sales, public.waiter_loads, public.variable_expenses,
+  public.fixed_expenses, public.staff_schedules, public.audit_logs;`;
+
+    // =========================================================================
+    // 5. MAPEADORES DB (SNAKE_CASE <-> CAMELCASE)
+    // =========================================================================
+    const mappers = {
+      eventFromDb: (r) => ({
+        id: r.id, date: r.date, dayOfWeek: r.day_of_week, title: r.title, band: r.band,
+        manager: r.manager || "", whatsapp: r.whatsapp || "", ticketPrice: Number(r.ticket_price),
+        hasDinner: Boolean(r.has_dinner), dinnerNote: r.dinner_note || "",
+        bandFee: Number(r.band_fee), bandDepositPaid: Number(r.band_deposit_paid),
+        initialWristbands: Number(r.initial_wristbands),
+        portariaInitialFloat: Number(r.portaria_initial_float ?? DEFAULT_FLOAT),
+        barInitialFloat: Number(r.bar_initial_float ?? DEFAULT_FLOAT),
+        status: r.status || "Confirmado"
+      }),
+      eventToDb: (e) => ({
+        id: e.id, date: e.date, day_of_week: e.dayOfWeek, title: e.title, band: e.band,
+        manager: e.manager || "", whatsapp: e.whatsapp || "", ticket_price: e.ticketPrice,
+        has_dinner: e.hasDinner, dinner_note: e.dinnerNote || "",
+        band_fee: e.bandFee, band_deposit_paid: e.bandDepositPaid,
+        initial_wristbands: e.initialWristbands,
+        portaria_initial_float: e.portariaInitialFloat ?? DEFAULT_FLOAT,
+        bar_initial_float: e.barInitialFloat ?? DEFAULT_FLOAT,
+        status: e.status || "Confirmado"
+      }),
+      invFromDb: (r) => ({
+        id: r.id, name: r.name, category: r.category, unit: r.unit,
+        packSize: Number(r.pack_size), packLabel: r.pack_label,
+        stock: Number(r.stock), minStock: Number(r.min_stock), costPrice: Number(r.cost_price)
+      }),
+      invToDb: (i) => ({
+        id: i.id, name: i.name, category: i.category, unit: i.unit,
+        pack_size: i.packSize, pack_label: i.packLabel,
+        stock: i.stock, min_stock: i.minStock, cost_price: i.costPrice
+      }),
+      prodFromDb: (r) => ({
+        id: r.id, name: r.name, category: r.category, price: Number(r.price),
+        badge: r.badge || "", active: r.active !== false,
+        requiresSealedBottle: Boolean(r.requires_sealed_bottle),
+        recipe: Array.isArray(r.recipe) ? r.recipe : []
+      }),
+      prodToDb: (p) => ({
+        id: p.id, name: p.name, category: p.category, price: p.price,
+        badge: p.badge || "", active: p.active !== false,
+        requires_sealed_bottle: Boolean(p.requiresSealedBottle),
+        recipe: p.recipe || []
+      }),
+      ticketFromDb: (r) => ({
+        id: r.id, eventId: r.event_id, qty: Number(r.qty), unitPrice: Number(r.unit_price),
+        total: Number(r.total), method: r.method, isCourtesy: Boolean(r.is_courtesy),
+        operator: r.operator, createdAt: r.created_at
+      }),
+      ticketToDb: (t) => ({
+        id: t.id, event_id: t.eventId, qty: t.qty, unit_price: t.unitPrice,
+        total: t.total, method: t.method, is_courtesy: t.isCourtesy,
+        operator: t.operator, created_at: t.createdAt
+      }),
+      saleFromDb: (r) => ({
+        id: r.id, eventId: r.event_id, items: r.items || [], total: Number(r.total),
+        method: r.method, sourceTag: r.source_tag || "Balcão Bar", status: r.status,
+        operator: r.operator, refundedBy: r.refunded_by, createdAt: r.created_at
+      }),
+      saleToDb: (s) => ({
+        id: s.id, event_id: s.eventId, items: s.items, total: s.total,
+        method: s.method, source_tag: s.sourceTag || "Balcão Bar", status: s.status,
+        operator: s.operator, refunded_by: s.refundedBy || null, created_at: s.createdAt
+      }),
+      loadFromDb: (r) => ({
+        id: r.id, eventId: r.event_id, waiterId: r.waiter_id, waiterName: r.waiter_name,
+        waiterBadge: r.waiter_badge || "", changeFloat: Number(r.change_float),
+        status: r.status, items: r.items || [], settlement: r.settlement, createdAt: r.created_at
+      }),
+      loadToDb: (l) => ({
+        id: l.id, event_id: l.eventId, waiter_id: l.waiterId, waiter_name: l.waiterName,
+        waiter_badge: l.waiterBadge || "", change_float: l.changeFloat,
+        status: l.status, items: l.items, settlement: l.settlement || null, created_at: l.createdAt
+      }),
+      varExpFromDb: (r) => ({
+        id: r.id, eventId: r.event_id, category: r.category, description: r.description,
+        amount: Number(r.amount), method: r.method, date: r.date
+      }),
+      varExpToDb: (v) => ({
+        id: v.id, event_id: v.eventId, category: v.category, description: v.description,
+        amount: v.amount, method: v.method, date: v.date
+      }),
+      fixExpFromDb: (r) => ({
+        id: r.id, category: r.category, description: r.description, amount: Number(r.amount),
+        dueDate: r.due_date, recurrence: r.recurrence, status: r.status
+      }),
+      fixExpToDb: (f) => ({
+        id: f.id, category: f.category, description: f.description, amount: f.amount,
+        due_date: f.dueDate, recurrence: f.recurrence, status: f.status
+      }),
+      staffFromDb: (r) => ({
+        id: r.id, eventId: r.event_id, name: r.name, role: r.role,
+        dailyRate: Number(r.daily_rate), pixKey: r.pix_key || "", status: r.status
+      }),
+      staffToDb: (s) => ({
+        id: s.id, event_id: s.eventId, name: s.name, role: s.role,
+        daily_rate: s.dailyRate, pix_key: s.pixKey || "", status: s.status
+      }),
+      contactFromDb: (r) => ({
+        id: r.id, name: r.name, category: r.category, contactName: r.contact_name || "",
+        phone: r.phone || "", note: r.note || ""
+      }),
+      contactToDb: (c) => ({
+        id: c.id, name: c.name, category: c.category, contact_name: c.contactName || "",
+        phone: c.phone || "", note: c.note || ""
+      })
+    };
+
+    // =========================================================================
+    // 6. COMPONENTE PRINCIPAL (APP + CONEXÃO SUPABASE REALTIME + AUTH)
+    // =========================================================================
+    function App() {
+      const [isDarkMode, setIsDarkMode] = useState(() => safeStorage.get("bailepro_dark_v2", false));
+      const [toast, setToast] = useState(null);
+
+      // Configuração Supabase salva no navegador
+      const [sbConfig, setSbConfig] = useState(() => safeStorage.get("bailepro_sb_config", { url: "", anonKey: "" }));
+      const [mode, setMode] = useState(() => {
+        const cfg = safeStorage.get("bailepro_sb_config", { url: "", anonKey: "" });
+        return cfg.url && cfg.anonKey ? "SUPABASE" : "DEMO";
+      });
+      const [showConfigModal, setShowConfigModal] = useState(false);
+
+      // Sessão e Usuário
+      const [sbSession, setSbSession] = useState(null);
+      const [authLoading, setAuthLoading] = useState(false);
+      const [syncStatus, setSyncStatus] = useState("IDLE"); // IDLE | SYNCING | LIVE | ERROR
+      const [currentUser, setCurrentUser] = useState(USERS_MOCK[0]);
+      const [activeTab, setActiveTab] = useState("dashboard");
+      const [contextFilter, setContextFilter] = useState("evt-dom-02");
+
+      // Instância do cliente Supabase
+      const supabase = useMemo(() => {
+        if (mode !== "SUPABASE" || !sbConfig.url || !sbConfig.anonKey || !window.supabase) return null;
+        try {
+          return window.supabase.createClient(sbConfig.url.trim(), sbConfig.anonKey.trim());
+        } catch (err) {
+          return null;
+        }
+      }, [mode, sbConfig.url, sbConfig.anonKey]);
+
+      // Tema Claro / Escuro
+      useEffect(() => {
+        const rootEl = document.documentElement;
+        if (isDarkMode) rootEl.classList.add("dark");
+        else rootEl.classList.remove("dark");
+        safeStorage.set("bailepro_dark_v2", isDarkMode);
+      }, [isDarkMode]);
+
+      // Estados Operacionais
+      const [events, setEvents] = useState(() => safeStorage.get("bailepro_events", INITIAL_EVENTS));
+      const [inventory, setInventory] = useState(() => safeStorage.get("bailepro_inventory", INITIAL_INVENTORY));
+      const [barProducts, setBarProducts] = useState(() => safeStorage.get("bailepro_barProducts", INITIAL_BAR_PRODUCTS));
+      const [tickets, setTickets] = useState(() => safeStorage.get("bailepro_tickets", INITIAL_TICKETS));
+      const [barSales, setBarSales] = useState(() => safeStorage.get("bailepro_barSales", INITIAL_BAR_SALES));
+      const [variableExpenses, setVariableExpenses] = useState(() => safeStorage.get("bailepro_variableExpenses", INITIAL_VARIABLE_EXPENSES));
+      const [fixedExpenses, setFixedExpenses] = useState(() => safeStorage.get("bailepro_fixedExpenses", INITIAL_FIXED_EXPENSES));
+      const [staff, setStaff] = useState(() => safeStorage.get("bailepro_staff", INITIAL_STAFF));
+      const [contacts, setContacts] = useState(() => safeStorage.get("bailepro_contacts", INITIAL_CONTACTS));
+      const [waiters, setWaiters] = useState(() => safeStorage.get("bailepro_waiters", INITIAL_WAITERS));
+      const [waiterLoads, setWaiterLoads] = useState(() => safeStorage.get("bailepro_waiterLoads", INITIAL_WAITER_LOADS));
+      const [auditLogs, setAuditLogs] = useState(() => safeStorage.get("bailepro_auditLogs", INITIAL_AUDIT_LOGS));
+
+      // Salva localmente apenas no modo DEMO
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_events", events); }, [events, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_inventory", inventory); }, [inventory, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_barProducts", barProducts); }, [barProducts, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_tickets", tickets); }, [tickets, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_barSales", barSales); }, [barSales, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_variableExpenses", variableExpenses); }, [variableExpenses, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_fixedExpenses", fixedExpenses); }, [fixedExpenses, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_staff", staff); }, [staff, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_contacts", contacts); }, [contacts, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_waiters", waiters); }, [waiters, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_waiterLoads", waiterLoads); }, [waiterLoads, mode]);
+      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_auditLogs", auditLogs); }, [auditLogs, mode]);
+
+      const showToast = useCallback((message, type = "success") => {
+        setToast({ id: Date.now(), message, type });
+        setTimeout(() => setToast(null), 3500);
+      }, []);
+
+      // Helper de persistência no Supabase (chamado sempre que há criação/edição)
+      const dbSync = useCallback(async (table, op, payload, matchCol = "id", matchVal = null) => {
+        if (mode !== "SUPABASE" || !supabase) return;
+        try {
+          if (op === "upsert") {
+            const { error } = await supabase.from(table).upsert(payload);
+            if (error) console.error(`Supabase upsert ${table}:`, error.message);
+          } else if (op === "insert") {
+            const { error } = await supabase.from(table).insert(payload);
+            if (error) console.error(`Supabase insert ${table}:`, error.message);
+          } else if (op === "update") {
+            const { error } = await supabase.from(table).update(payload).eq(matchCol, matchVal);
+            if (error) console.error(`Supabase update ${table}:`, error.message);
+          }
+        } catch (err) {
+          console.error(`Supabase error (${table}):`, err);
+        }
+      }, [mode, supabase]);
+
+      // Carrega todos os dados reais do Supabase
+      const fetchAllFromSupabase = useCallback(async () => {
+        if (!supabase) return;
+        setSyncStatus("SYNCING");
+        try {
+          const [
+            evRes, invRes, prodRes, tktRes, saleRes,
+            loadRes, varRes, fixRes, stfRes, cntRes, logRes
+          ] = await Promise.all([
+            supabase.from("events").select("*").order("date", { ascending: true }),
+            supabase.from("inventory").select("*").order("name", { ascending: true }),
+            supabase.from("bar_products").select("*").order("category", { ascending: true }),
+            supabase.from("tickets").select("*").order("created_at", { ascending: false }).limit(500),
+            supabase.from("bar_sales").select("*").order("created_at", { ascending: false }).limit(500),
+            supabase.from("waiter_loads").select("*").order("created_at", { ascending: false }),
+            supabase.from("variable_expenses").select("*").order("date", { ascending: false }),
+            supabase.from("fixed_expenses").select("*").order("due_date", { ascending: true }),
+            supabase.from("staff_schedules").select("*"),
+            supabase.from("contacts").select("*"),
+            supabase.from("audit_logs").select("*").order("created_at", { ascending: false }).limit(300)
+          ]);
+
+          if (evRes.error) throw evRes.error;
+
+          const evList = (evRes.data || []).map(mappers.eventFromDb);
+          setEvents(evList);
+          if (evList.length > 0) {
+            setContextFilter(prev => (prev === "MONTH" || evList.some(e => e.id === prev)) ? prev : evList[evList.length - 1].id);
+          }
+          setInventory((invRes.data || []).map(mappers.invFromDb));
+          setBarProducts((prodRes.data || []).map(mappers.prodFromDb));
+          setTickets((tktRes.data || []).map(mappers.ticketFromDb));
+          setBarSales((saleRes.data || []).map(mappers.saleFromDb));
+          setWaiterLoads((loadRes.data || []).map(mappers.loadFromDb));
+          setVariableExpenses((varRes.data || []).map(mappers.varExpFromDb));
+          setFixedExpenses((fixRes.data || []).map(mappers.fixExpFromDb));
+          setStaff((stfRes.data || []).map(mappers.staffFromDb));
+          setContacts((cntRes.data || []).map(mappers.contactFromDb));
+          setAuditLogs(logRes.data || []);
+
+          setSyncStatus("LIVE");
+        } catch (err) {
+          console.error("Erro ao sincronizar Supabase:", err);
+          setSyncStatus("ERROR");
+          showToast("Erro ao ler tabelas no Supabase. Verifique se rodou o SQL!", "error");
+        }
+      }, [supabase, showToast]);
+
+      // Monitora Auth do Supabase e carrega perfil (RBAC)
+      useEffect(() => {
+        if (mode !== "SUPABASE" || !supabase) return;
+        let mounted = true;
+
+        const resolveUserProfile = async (session) => {
+          if (!mounted) return;
+          setSbSession(session);
+          if (!session?.user) return;
+
+          const uid = session.user.id;
+          const emailName = session.user.email?.split("@")[0] || "Usuário";
+          const { data: prof } = await supabase.from("users_profile").select("*").eq("id", uid).maybeSingle();
+
+          const role = prof?.role || "ADMIN";
+          const fullName = prof?.full_name || emailName;
+          const initials = fullName.split(" ").map(p => p[0]).join("").slice(0, 2).toUpperCase();
+
+          setCurrentUser({
+            id: uid,
+            name: fullName,
+            role,
+            roleLabel: role === "ADMIN" ? "Proprietária / Gerência" : role === "OPERADOR_PORTARIA" ? "Operador de Portaria" : "Frente de Bar (PDV)",
+            avatar: initials || "US",
+            pin: prof?.admin_pin || "1234"
+          });
+
+          if (role === "OPERADOR_PORTARIA") setActiveTab("portaria");
+          else if (role === "OPERADOR_BAR") setActiveTab("bar");
+          else setActiveTab("dashboard");
+
+          fetchAllFromSupabase();
+        };
+
+        setAuthLoading(true);
+        supabase.auth.getSession().then(({ data }) => {
+          resolveUserProfile(data.session);
+          if (mounted) setAuthLoading(false);
+        });
+
+        const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+          resolveUserProfile(session);
+        });
+
+        return () => {
+          mounted = false;
+          subscription?.unsubscribe();
+        };
+      }, [mode, supabase, fetchAllFromSupabase]);
+
+      // Assinatura REALTIME do Supabase (atualiza todos os celulares na hora!)
+      useEffect(() => {
+        if (mode !== "SUPABASE" || !supabase || !sbSession) return;
+
+        const channel = supabase
+          .channel("bailepro-live-sync")
+          .on("postgres_changes", { event: "*", schema: "public" }, () => {
+            fetchAllFromSupabase();
+          })
+          .subscribe((status) => {
+            if (status === "SUBSCRIBED") setSyncStatus("LIVE");
+          });
+
+        return () => {
+          supabase.removeChannel(channel);
+        };
+      }, [mode, supabase, sbSession, fetchAllFromSupabase]);
+
+      // Popular dados iniciais no Supabase vazio (1 clique para começar)
+      const handleSeedSupabase = async () => {
+        if (!supabase) return;
+        setSyncStatus("SYNCING");
+        try {
+          await supabase.from("events").upsert(INITIAL_EVENTS.map(mappers.eventToDb));
+          await supabase.from("inventory").upsert(INITIAL_INVENTORY.map(mappers.invToDb));
+          await supabase.from("bar_products").upsert(INITIAL_BAR_PRODUCTS.map(mappers.prodToDb));
+          await supabase.from("fixed_expenses").upsert(INITIAL_FIXED_EXPENSES.map(mappers.fixExpToDb));
+          await supabase.from("contacts").upsert(INITIAL_CONTACTS.map(mappers.contactToDb));
+          await fetchAllFromSupabase();
+          showToast("Cardápio, estoque e bailes iniciais gravados no Supabase!");
+        } catch (err) {
+          showToast("Erro ao popular dados no Supabase.", "error");
+        }
+      };
+
+      const recordAudit = ({ module, action, description, eventId = null, oldValue = null, newValue = null }) => {
+        const entry = {
+          id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          created_at: getNowISO(),
+          user_id: currentUser.id,
+          user_name: currentUser.name,
+          user_role: currentUser.role,
+          event_id: eventId,
+          module,
+          action,
+          description,
+          old_value: oldValue,
+          new_value: newValue
+        };
+        setAuditLogs(prev => [entry, ...prev]);
+        dbSync("audit_logs", "insert", entry);
+      };
+
+      const handleUpdateInitialFloat = (eventId, field, newAmount) => {
+        const val = Math.max(0, Number(newAmount) || 0);
+        const targetEvt = events.find(e => e.id === eventId);
+        if (!targetEvt) return;
+        const oldVal = targetEvt[field] ?? DEFAULT_FLOAT;
+        const label = field === "portariaInitialFloat" ? "Bilheteria / Portaria" : "Caixa do Bar";
+        const dbCol = field === "portariaInitialFloat" ? "portaria_initial_float" : "bar_initial_float";
+
+        setEvents(prev => prev.map(ev => ev.id === eventId ? { ...ev, [field]: val } : ev));
+        dbSync("events", "update", { [dbCol]: val }, "id", eventId);
+
+        recordAudit({
+          module: field === "portariaInitialFloat" ? "Portaria" : "Bar",
+          action: "UPDATE",
+          description: `Ajustou Fundo de Troco Inicial (${label}) de ${formatBRL(oldVal)} para ${formatBRL(val)}`,
+          eventId,
+          oldValue: { [field]: oldVal },
+          newValue: { [field]: val }
+        });
+        showToast(`Fundo de troco (${label}) atualizado para ${formatBRL(val)}!`);
+      };
+
+      const handleSwitchDemoUser = (user) => {
+        setCurrentUser(user);
+        if (user.role === "OPERADOR_PORTARIA") setActiveTab("portaria");
+        else if (user.role === "OPERADOR_BAR") setActiveTab("bar");
+        else setActiveTab("dashboard");
+        showToast(`Modo Demo: ${user.name} (${user.roleLabel})`, "info");
+      };
+
+      const handleLogoutSupabase = async () => {
+        if (supabase) await supabase.auth.signOut();
+        setSbSession(null);
+        showToast("Sessão encerrada com segurança.", "info");
+      };
+
+      const handleSaveSbConfig = (url, anonKey) => {
+        const clean = { url: url.trim(), anonKey: anonKey.trim() };
+        safeStorage.set("bailepro_sb_config", clean);
+        setSbConfig(clean);
+        if (clean.url && clean.anonKey) {
+          setMode("SUPABASE");
+          showToast("Conexão Supabase salva! Faça login com seu usuário.");
+        } else {
+          setMode("DEMO");
+          showToast("Voltando para Modo Demonstração local.", "info");
+        }
+        setShowConfigModal(false);
+      };
+
+      const activeEvent = useMemo(() => {
+        return events.find(e => e.id === contextFilter) || events[events.length - 1] || INITIAL_EVENTS[1];
+      }, [events, contextFilter]);
+
+      const lowStockItems = useMemo(() => inventory.filter(item => item.stock <= item.minStock), [inventory]);
+      const activeWaitersCount = useMemo(() => waiterLoads.filter(l => l.eventId === activeEvent.id && l.status === "ACTIVE").length, [waiterLoads, activeEvent.id]);
+
+      const navItems = useMemo(() => {
+        if (currentUser.role === "OPERADOR_PORTARIA") {
+          return [{ id: "portaria", label: "Portaria / Bilheteria", icon: "ticket" }];
+        }
+        if (currentUser.role === "OPERADOR_BAR") {
+          return [
+            { id: "bar", label: "Bar PDV Turbo", icon: "beer" },
+            { id: "garcons", label: "Garçons Pista", icon: "user-check", badge: activeWaitersCount },
+            { id: "estoque", label: "Estoque & Doses", icon: "package", badge: lowStockItems.length }
+          ];
+        }
+        return [
+          { id: "dashboard", label: "Painel Geral", icon: "layout-dashboard" },
+          { id: "portaria", label: "Portaria", icon: "ticket" },
+          { id: "bar", label: "Bar PDV", icon: "beer" },
+          { id: "garcons", label: "Garçons Pista", icon: "user-check", badge: activeWaitersCount },
+          { id: "estoque", label: "Estoque", icon: "package", badge: lowStockItems.length },
+          { id: "cardapio", label: "Editar Cardápio", icon: "sliders-horizontal" },
+          { id: "despesas", label: "Despesas Fixas", icon: "building-2" },
+          { id: "agenda", label: "Agenda & Equipe", icon: "calendar" },
+          { id: "auditoria", label: "Auditoria", icon: "shield-alert" },
+          { id: "apresentacao", label: "Apresentação (Dona)", icon: "presentation" },
+          { id: "arquitetura", label: "SQL & Conexão", icon: "database" }
+        ];
+      }, [currentUser, lowStockItems.length, activeWaitersCount]);
+
+      // TELA DE LOGIN REAL QUANDO ESTÁ NO MODO SUPABASE SEM SESSÃO ATIVA
+      if (mode === "SUPABASE" && !sbSession) {
+        return (
+          <SupabaseLoginScreen
+            supabase={supabase}
+            authLoading={authLoading}
+            onOpenConfig={() => setShowConfigModal(true)}
+            onSwitchToDemo={() => {
+              setMode("DEMO");
+              setCurrentUser(USERS_MOCK[0]);
+              setActiveTab("dashboard");
+            }}
+            showConfigModal={showConfigModal}
+            setShowConfigModal={setShowConfigModal}
+            sbConfig={sbConfig}
+            onSaveConfig={handleSaveSbConfig}
+          />
+        );
+      }
+
+      return (
+        <div className="min-h-screen bg-surface-bg text-slate-900 dark:text-slate-100 flex flex-col">
+          {/* CABEÇALHO */}
+          <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-sm no-print">
+            <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-white font-black shadow-md">
+                  <Icon name="music" size={20} />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-black text-base tracking-tight text-slate-900 dark:text-white">BailePro</span>
+                    {mode === "SUPABASE" ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/40">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
+                        {syncStatus === "SYNCING" ? "SINCRONIZANDO..." : "NUVEM REALTIME"}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40">
+                        MODO DEMO LOCAL
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block">
+                    Gestão Multi-Usuário • Troco R$ 1.000, PDV Turbo & Auditoria
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {/* Botão Conectar / Configurar Supabase */}
+                <button
+                  onClick={() => setShowConfigModal(true)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 border transition ${
+                    mode === "SUPABASE"
+                      ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-300"
+                      : "bg-indigo-600 hover:bg-indigo-500 border-indigo-600 text-white shadow-sm"
+                  }`}
+                >
+                  <Icon name="database" size={14} />
+                  <span>{mode === "SUPABASE" ? "Banco Conectado" : "Conectar Supabase"}</span>
+                </button>
+
+                {/* Alternar Tema Claro / Escuro */}
+                <button
+                  onClick={() => setIsDarkMode(!isDarkMode)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-amber-300 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Icon name={isDarkMode ? "sun" : "moon"} size={14} />
+                  <span className="hidden sm:inline">{isDarkMode ? "Claro" : "Escuro"}</span>
+                </button>
+
+                {/* Seletor Demo OU Usuário Autenticado Real */}
+                {mode === "DEMO" ? (
+                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+                    {USERS_MOCK.map(user => {
+                      const isSelected = currentUser.id === user.id;
+                      return (
+                        <button
+                          key={user.id}
+                          onClick={() => handleSwitchDemoUser(user)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ${
+                            isSelected ? "bg-amber-500 text-white shadow-sm" : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                          }`}
+                        >
+                          <span className={`w-5 h-5 rounded-full text-[10px] font-black flex items-center justify-center ${
+                            isSelected ? "bg-slate-900 text-amber-400" : "bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                          }`}>{user.avatar}</span>
+                          <span>{user.name.split(" ")[0]}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                    <span className="w-6 h-6 rounded-full bg-amber-500 text-white text-[10px] font-black flex items-center justify-center">
+                      {currentUser.avatar}
+                    </span>
+                    <div className="text-left leading-tight">
+                      <div className="text-xs font-black text-slate-900 dark:text-white">{currentUser.name}</div>
+                      <div className="text-[10px] text-slate-500">{currentUser.roleLabel}</div>
+                    </div>
+                    <button
+                      onClick={handleLogoutSupabase}
+                      title="Sair"
+                      className="ml-1 p-1.5 rounded-lg bg-red-100 dark:bg-red-500/20 text-red-600 dark:text-red-400 hover:bg-red-200"
+                    >
+                      <Icon name="log-out" size={14} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* BARRA DE CONTEXTO DO BAILE + NAVEGAÇÃO */}
+            <div className="bg-slate-50 dark:bg-slate-950/90 border-t border-slate-200 dark:border-slate-800">
+              <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex flex-col md:flex-row md:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Icon name="calendar" size={16} className="text-amber-600 dark:text-amber-400" />
+                  <select
+                    value={contextFilter}
+                    onChange={e => setContextFilter(e.target.value)}
+                    disabled={currentUser.role !== "ADMIN"}
+                    className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 shadow-sm"
+                  >
+                    {events.map(ev => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.dayOfWeek} ({ev.date.split("-").reverse().join("/")}) — {ev.band}
+                      </option>
+                    ))}
+                    {currentUser.role === "ADMIN" && (
+                      <option value="MONTH">📊 Visão Consolidada do Mês</option>
+                    )}
+                  </select>
+                </div>
+
+                <nav className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0">
+                  {navItems.map(item => {
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => setActiveTab(item.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ${
+                          active
+                            ? "bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 shadow-sm"
+                            : "text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                        }`}
+                      >
+                        <Icon name={item.icon} size={15} />
+                        <span>{item.label}</span>
+                        {item.badge > 0 && (
+                          <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                            active ? "bg-amber-400 text-slate-950" : "bg-red-600 text-white"
+                          }`}>
+                            {item.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
+              </div>
+            </div>
+          </header>
+
+          {/* AVISO SE BANCO SUPABASE ESTIVER VAZIO NO PRIMEIRO ACESSO */}
+          {mode === "SUPABASE" && events.length === 0 && currentUser.role === "ADMIN" && (
+            <div className="max-w-7xl w-full mx-auto px-3 sm:px-6 pt-4">
+              <div className="bg-indigo-50 dark:bg-indigo-950/50 border-2 border-indigo-400 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-indigo-900 dark:text-indigo-200">
+                  <strong className="text-sm block">🎉 Banco Supabase conectado com sucesso!</strong>
+                  Suas tabelas estão vazias. Você pode cadastrar seus bailes do zero na aba Agenda ou clicar no botão ao lado para carregar o modelo inicial pronto (cardápio, estoque e bailes).
+                </div>
+                <button
+                  onClick={handleSeedSupabase}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs shrink-0 shadow-sm"
+                >
+                  Carregar Modelo Inicial no Banco
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* CONTEÚDO PRINCIPAL */}
+          <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-5 pb-24">
+            {activeTab === "dashboard" && currentUser.role === "ADMIN" && (
+              <DashboardAdminView
+                contextFilter={contextFilter}
+                activeEvent={activeEvent}
+                events={events}
+                tickets={tickets}
+                barSales={barSales}
+                variableExpenses={variableExpenses}
+                setVariableExpenses={setVariableExpenses}
+                fixedExpenses={fixedExpenses}
+                staff={staff}
+                lowStockItems={lowStockItems}
+                setActiveTab={setActiveTab}
+                dbSync={dbSync}
+                recordAudit={recordAudit}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === "portaria" && (currentUser.role === "ADMIN" || currentUser.role === "OPERADOR_PORTARIA") && (
+              <PortariaView
+                activeEvent={activeEvent}
+                tickets={tickets}
+                setTickets={setTickets}
+                currentUser={currentUser}
+                onUpdateFloat={(val) => handleUpdateInitialFloat(activeEvent.id, "portariaInitialFloat", val)}
+                dbSync={dbSync}
+                recordAudit={recordAudit}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === "bar" && (currentUser.role === "ADMIN" || currentUser.role === "OPERADOR_BAR") && (
+              <BarPdvView
+                activeEvent={activeEvent}
+                barProducts={barProducts}
+                inventory={inventory}
+                setInventory={setInventory}
+                barSales={barSales}
+                setBarSales={setBarSales}
+                currentUser={currentUser}
+                onUpdateFloat={(val) => handleUpdateInitialFloat(activeEvent.id, "barInitialFloat", val)}
+                dbSync={dbSync}
+                recordAudit={recordAudit}
+                showToast={showToast}
+                setActiveTab={setActiveTab}
+                activeWaitersCount={activeWaitersCount}
+                lowStockItems={lowStockItems}
+              />
+            )}
+
+            {activeTab === "garcons" && (currentUser.role === "ADMIN" || currentUser.role === "OPERADOR_BAR") && (
+              <GarconsVolantesView
+                activeEvent={activeEvent}
+                barProducts={barProducts}
+                waiters={waiters}
+                setWaiters={setWaiters}
+                waiterLoads={waiterLoads}
+                setWaiterLoads={setWaiterLoads}
+                inventory={inventory}
+                setInventory={setInventory}
+                barSales={barSales}
+                setBarSales={setBarSales}
+                currentUser={currentUser}
+                dbSync={dbSync}
+                recordAudit={recordAudit}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === "estoque" && (currentUser.role === "ADMIN" || currentUser.role === "OPERADOR_BAR") && (
+              <EstoqueView
+                inventory={inventory}
+                setInventory={setInventory}
+                dbSync={dbSync}
+                recordAudit={recordAudit}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === "cardapio" && currentUser.role === "ADMIN" && (
+              <CardapioEditorView
+                barProducts={barProducts}
+                setBarProducts={setBarProducts}
+                inventory={inventory}
+                dbSync={dbSync}
+                recordAudit={recordAudit}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === "despesas" && currentUser.role === "ADMIN" && (
+              <DespesasFixasView
+                fixedExpenses={fixedExpenses}
+                setFixedExpenses={setFixedExpenses}
+                dbSync={dbSync}
+                recordAudit={recordAudit}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === "agenda" && currentUser.role === "ADMIN" && (
+              <AgendaEquipeView
+                events={events}
+                setEvents={setEvents}
+                staff={staff}
+                setStaff={setStaff}
+                contacts={contacts}
+                dbSync={dbSync}
+                recordAudit={recordAudit}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === "auditoria" && currentUser.role === "ADMIN" && (
+              <AuditoriaView auditLogs={auditLogs} />
+            )}
+
+            {activeTab === "apresentacao" && currentUser.role === "ADMIN" && (
+              <ApresentacaoDonaView />
+            )}
+
+            {activeTab === "arquitetura" && currentUser.role === "ADMIN" && (
+              <ArquiteturaDeployView
+                showToast={showToast}
+                onOpenConfig={() => setShowConfigModal(true)}
+                mode={mode}
+                onSeedSupabase={handleSeedSupabase}
+              />
+            )}
+          </main>
+
+          {/* MODAL DE CONFIGURAÇÃO SUPABASE (URL + ANON KEY) */}
+          {showConfigModal && (
+            <SupabaseConfigModal
+              sbConfig={sbConfig}
+              mode={mode}
+              onSave={handleSaveSbConfig}
+              onClose={() => setShowConfigModal(false)}
+            />
+          )}
+
+          {/* TOAST */}
+          {toast && (
+            <div className="fixed bottom-4 right-4 left-4 sm:left-auto sm:max-w-md z-50 no-print">
+              <div className={`px-4 py-3 rounded-2xl shadow-xl border font-bold text-xs flex items-center gap-2.5 ${
+                toast.type === "error"
+                  ? "bg-red-600 border-red-700 text-white"
+                  : toast.type === "info"
+                    ? "bg-sky-600 border-sky-700 text-white"
+                    : "bg-emerald-600 border-emerald-700 text-white"
+              }`}>
+                <Icon name={toast.type === "error" ? "alert-triangle" : "check-circle-2"} size={18} />
+                <span>{toast.message}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // TELA DE LOGIN REAL SUPABASE + MODAL DE CONFIGURAÇÃO DE CHAVES
+    // =========================================================================
+    function SupabaseLoginScreen({
+      supabase, authLoading, onOpenConfig, onSwitchToDemo,
+      showConfigModal, setShowConfigModal, sbConfig, onSaveConfig
+    }) {
+      const [email, setEmail] = useState("");
+      const [password, setPassword] = useState("");
+      const [submitting, setSubmitting] = useState(false);
+      const [errorMsg, setErrorMsg] = useState("");
+
+      const handleLogin = async (e) => {
+        e.preventDefault();
+        if (!supabase) {
+          setErrorMsg("Chaves do Supabase inválidas. Clique em Configurar Conexão.");
+          return;
+        }
+        setSubmitting(true);
+        setErrorMsg("");
+        const { error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password
+        });
+        if (error) {
+          setErrorMsg("E-mail ou senha incorretos. Verifique o usuário cadastrado no Supabase.");
+        }
+        setSubmitting(false);
+      };
+
+      return (
+        <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-xl space-y-6">
+            <div className="text-center space-y-2">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-white shadow-lg">
+                <Icon name="music" size={28} />
+              </div>
+              <h1 className="text-2xl font-black text-slate-900 dark:text-white">BailePro Live</h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Acesso seguro em Tempo Real • Portaria, Bar e Administração
+              </p>
+            </div>
+
+            {authLoading ? (
+              <div className="py-8 text-center text-xs font-bold text-slate-500">Verificando sessão...</div>
+            ) : (
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">E-mail do Operador</label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="admin@suacasa.com"
+                    value={email}
+                    onChange={e => setEmail(e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Senha</label>
+                  <input
+                    type="password"
+                    required
+                    placeholder="••••••••"
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                {errorMsg && (
+                  <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 text-xs font-bold text-red-700 dark:text-red-300">
+                    {errorMsg}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full py-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-white font-black text-sm shadow-md transition"
+                >
+                  {submitting ? "Entrando..." : "Entrar no Sistema"}
+                </button>
+              </form>
+            )}
+
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={onOpenConfig}
+                className="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
+              >
+                <Icon name="settings" size={14} />
+                Alterar Chaves do Supabase
+              </button>
+              <button
+                type="button"
+                onClick={onSwitchToDemo}
+                className="w-full py-2.5 rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-white font-bold text-xs"
+              >
+                Usar Modo Demonstração (Sem Banco)
+              </button>
+            </div>
+          </div>
+
+          {showConfigModal && (
+            <SupabaseConfigModal
+              sbConfig={sbConfig}
+              mode="SUPABASE"
+              onSave={onSaveConfig}
+              onClose={() => setShowConfigModal(false)}
+            />
+          )}
+        </div>
+      );
+    }
+
+    function SupabaseConfigModal({ sbConfig, mode, onSave, onClose }) {
+      const [url, setUrl] = useState(sbConfig.url || "");
+      const [anonKey, setAnonKey] = useState(sbConfig.anonKey || "");
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        onSave(url, anonKey);
+      };
+
+      return (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <form onSubmit={handleSubmit} className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-3xl max-w-lg w-full p-5 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-[11px] font-black uppercase text-indigo-600 dark:text-indigo-400">Banco de Dados em Tempo Real</span>
+                <h3 className="text-lg font-black text-slate-900 dark:text-white mt-0.5">Conectar ao Supabase</h3>
+              </div>
+              <button type="button" onClick={onClose} className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500">
+                <Icon name="x" size={18} />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              No painel do seu projeto no <strong>Supabase</strong>, vá em <strong>Project Settings → API</strong> e cole abaixo a <strong>Project URL</strong> e a <strong>anon / public key</strong>.
+            </p>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Project URL</label>
+              <input
+                type="url"
+                placeholder="https://seuprojeto.supabase.co"
+                value={url}
+                onChange={e => setUrl(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">anon / public key</label>
+              <textarea
+                rows={3}
+                placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                value={anonKey}
+                onChange={e => setAnonKey(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-2">
+              <button type="submit" className="flex-1 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs shadow-sm">
+                Salvar & Conectar Nuvem
+              </button>
+              {mode === "SUPABASE" && (
+                <button
+                  type="button"
+                  onClick={() => onSave("", "")}
+                  className="py-3 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs"
+                >
+                  Desconectar (Modo Demo)
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // COMPONENTE: FUNDO DE TROCO INICIAL (R$ 1.000,00)
+    // =========================================================================
+    function InitialFloatBanner({ title, floatAmount, cashSales, digitalSales, onSaveFloat, accent = "emerald" }) {
+      const [editing, setEditing] = useState(false);
+      const [draft, setDraft] = useState(String(floatAmount));
+
+      useEffect(() => { setDraft(String(floatAmount)); }, [floatAmount]);
+
+      const totalCashInDrawer = floatAmount + cashSales;
+      const borderAccent = accent === "amber" ? "border-amber-300 dark:border-amber-500/40" : "border-emerald-300 dark:border-emerald-500/40";
+
+      return (
+        <div className={`bg-white dark:bg-slate-900 border-2 ${borderAccent} rounded-2xl p-4 shadow-sm space-y-3`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                accent === "amber" ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+              }`}>
+                <Icon name="banknote" size={18} />
+              </div>
+              <div>
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Conferência de Gaveta • {title}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  O fundo de troco soma na gaveta física, mas <strong>não</strong> entra como lucro de vendas.
+                </p>
+              </div>
+            </div>
+
+            {!editing ? (
+              <button
+                onClick={() => setEditing(true)}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-xs font-bold text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700"
+              >
+                Ajustar Troco Inicial
+              </button>
+            ) : (
+              <form onSubmit={(e) => { e.preventDefault(); onSaveFloat(parseFloat(draft) || 0); setEditing(false); }} className="flex items-center gap-1.5">
+                <input
+                  type="number" step="10" min="0" value={draft} onChange={e => setDraft(e.target.value)}
+                  className="w-28 bg-slate-50 dark:bg-slate-950 border border-amber-500 rounded-xl px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-white"
+                />
+                <button type="submit" className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-black">Salvar</button>
+                <button type="button" onClick={() => setEditing(false)} className="px-2 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-bold">X</button>
+              </form>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-slate-500 block">Fundo de Troco Inicial</span>
+              <span className="text-base sm:text-lg font-black font-mono text-amber-600 dark:text-amber-400">{formatBRL(floatAmount)}</span>
+            </div>
+            <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-slate-500 block">(+) Vendas Dinheiro</span>
+              <span className="text-base sm:text-lg font-black font-mono text-slate-900 dark:text-white">{formatBRL(cashSales)}</span>
+            </div>
+            <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-500/40 rounded-xl p-3">
+              <span className="text-[10px] font-black uppercase text-emerald-700 dark:text-emerald-300 block">= Total Dinheiro Gaveta</span>
+              <span className="text-base sm:text-lg font-black font-mono text-emerald-700 dark:text-emerald-300">{formatBRL(totalCashInDrawer)}</span>
+            </div>
+            <div className="bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-500/30 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300 block">Pix + Cartão (Conta)</span>
+              <span className="text-base sm:text-lg font-black font-mono text-sky-700 dark:text-sky-300">{formatBRL(digitalSales)}</span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // DASHBOARD ADMIN
+    // =========================================================================
+    function DashboardAdminView({
+      contextFilter, activeEvent, events, tickets, barSales,
+      variableExpenses, setVariableExpenses, fixedExpenses, staff,
+      lowStockItems, setActiveTab, dbSync, recordAudit, showToast
+    }) {
+      const [prorateFixed, setProrateFixed] = useState(true);
+      const [expDesc, setExpDesc] = useState("");
+      const [expAmount, setExpAmount] = useState("");
+      const [expCat, setExpCat] = useState("Compra Bebidas / Gelo");
+
+      const isMonthView = contextFilter === "MONTH";
+
+      const metrics = useMemo(() => {
+        const filteredTickets = isMonthView ? tickets : tickets.filter(t => t.eventId === activeEvent.id);
+        const filteredSales = isMonthView
+          ? barSales.filter(s => s.status === "COMPLETED")
+          : barSales.filter(s => s.eventId === activeEvent.id && s.status === "COMPLETED");
+        const filteredVarExp = isMonthView ? variableExpenses : variableExpenses.filter(v => v.eventId === activeEvent.id);
+        const filteredStaff = isMonthView ? staff : staff.filter(s => s.eventId === activeEvent.id);
+
+        const gateRevenue = filteredTickets.reduce((acc, t) => acc + t.total, 0);
+        const gateCash = filteredTickets.filter(t => t.method === "DINHEIRO").reduce((acc, t) => acc + t.total, 0);
+        const paidAudience = filteredTickets.filter(t => !t.isCourtesy).reduce((acc, t) => acc + t.qty, 0);
+        const courtesyCount = filteredTickets.filter(t => t.isCourtesy).reduce((acc, t) => acc + t.qty, 0);
+
+        const barRevenue = filteredSales.reduce((acc, s) => acc + s.total, 0);
+        const barCash = filteredSales.filter(s => s.method === "DINHEIRO").reduce((acc, s) => acc + s.total, 0);
+        const grossRevenue = gateRevenue + barRevenue;
+
+        const varCost = filteredVarExp.reduce((acc, v) => acc + v.amount, 0);
+        const staffCost = filteredStaff.reduce((acc, s) => acc + s.dailyRate, 0);
+        const operationalProfit = grossRevenue - varCost - staffCost;
+
+        const totalMonthlyFixed = fixedExpenses.reduce((acc, f) => acc + f.amount, 0);
+        const bailesCountInMonth = Math.max(1, events.length);
+        const fixedAllocated = isMonthView ? totalMonthlyFixed : (prorateFixed ? totalMonthlyFixed / bailesCountInMonth : 0);
+        const realNetProfit = operationalProfit - fixedAllocated;
+
+        return {
+          gateRevenue, gateCash, paidAudience, courtesyCount,
+          barRevenue, barCash, grossRevenue, varCost, staffCost,
+          operationalProfit, fixedAllocated, realNetProfit,
+          portariaFloat: activeEvent.portariaInitialFloat ?? DEFAULT_FLOAT,
+          barFloat: activeEvent.barInitialFloat ?? DEFAULT_FLOAT
+        };
+      }, [isMonthView, activeEvent, events.length, tickets, barSales, variableExpenses, fixedExpenses, staff, prorateFixed]);
+
+      const handleQuickExpense = (e) => {
+        e.preventDefault();
+        const val = parseFloat(expAmount);
+        if (!expDesc || isNaN(val) || val <= 0) return;
+        const targetEvtId = isMonthView ? activeEvent.id : activeEvent.id;
+        const created = {
+          id: `exp-${Date.now()}`,
+          eventId: targetEvtId,
+          category: expCat,
+          description: expDesc,
+          amount: val,
+          method: "PIX",
+          date: getNowISO().slice(0, 10)
+        };
+        setVariableExpenses(prev => [created, ...prev]);
+        dbSync("variable_expenses", "insert", mappers.varExpToDb(created));
+        recordAudit({
+          module: "Caixa",
+          action: "CREATE",
+          description: `Lançou saída variável: ${expDesc} (${formatBRL(val)})`,
+          eventId: targetEvtId,
+          newValue: created
+        });
+        setExpDesc("");
+        setExpAmount("");
+        showToast("Saída variável lançada!");
+      };
+
+      const handleExportCSV = () => {
+        const rows = [
+          ["Indicador", "Valor (R$)"],
+          ["Contexto", isMonthView ? "Mes Atual Consolidado" : activeEvent.title],
+          ["Fundo Troco Inicial Portaria", metrics.portariaFloat.toFixed(2)],
+          ["Fundo Troco Inicial Bar", metrics.barFloat.toFixed(2)],
+          ["Receita Portaria", metrics.gateRevenue.toFixed(2)],
+          ["Receita Bar (PDV + Garcons)", metrics.barRevenue.toFixed(2)],
+          ["Faturamento Bruto Total", metrics.grossRevenue.toFixed(2)],
+          ["Custos Variaveis + Bandas", metrics.varCost.toFixed(2)],
+          ["Diarias Equipe", metrics.staffCost.toFixed(2)],
+          ["Lucro Operacional", metrics.operationalProfit.toFixed(2)],
+          ["Despesas Fixas Rateadas", metrics.fixedAllocated.toFixed(2)],
+          ["Lucro Liquido Real", metrics.realNetProfit.toFixed(2)]
+        ];
+        const csvContent = "\uFEFF" + rows.map(r => r.join(";")).join("\n");
+        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `fechamento-baile-${contextFilter}.csv`;
+        link.click();
+        showToast("Planilha CSV exportada!");
+      };
+
+      return (
+        <div className="space-y-5">
+          {lowStockItems.length > 0 && (
+            <div className="bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-500/60 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-red-800 dark:text-red-200 text-xs">
+                <Icon name="alert-triangle" size={20} className="text-red-600 dark:text-red-400 shrink-0 animate-pulse-fast" />
+                <span><strong>{lowStockItems.length} item(ns)</strong> abaixo do estoque mínimo: {lowStockItems.map(i => i.name).join(", ")}.</span>
+              </div>
+              <button onClick={() => setActiveTab("estoque")} className="px-3 py-1.5 rounded-xl bg-red-600 text-white font-black text-xs shrink-0">
+                Ver Compras →
+              </button>
+            </div>
+          )}
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <span className="text-[11px] font-black uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                {isMonthView ? "Consolidado Mensal" : `${activeEvent.dayOfWeek} • ${activeEvent.date.split("-").reverse().join("/")}`}
+              </span>
+              <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-0.5">
+                {isMonthView ? "Resultado Financeiro Mensal" : activeEvent.title}
+              </h1>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {!isMonthView && (
+                <button
+                  onClick={() => setProrateFixed(!prorateFixed)}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border ${
+                    prorateFixed ? "bg-amber-100 dark:bg-amber-500/20 border-amber-400 text-amber-900 dark:text-amber-300" : "bg-slate-100 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-600"
+                  }`}
+                >
+                  {prorateFixed ? "✓ Rateio Fixo Ativo" : "Rateio Fixo: OFF"}
+                </button>
+              )}
+              <button onClick={handleExportCSV} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center gap-1.5 shadow-sm">
+                <Icon name="file-spreadsheet" size={16} />
+                Exportar Excel / CSV
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-slate-500 font-bold">
+                <span>Receita Portaria</span><Icon name="ticket" size={16} className="text-emerald-600" />
+              </div>
+              <div className="text-2xl font-black text-slate-900 dark:text-white font-mono mt-2">{formatBRL(metrics.gateRevenue)}</div>
+              <div className="text-[11px] text-slate-500 mt-1">{metrics.paidAudience} pagantes + {metrics.courtesyCount} cortesias</div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-slate-500 font-bold">
+                <span>Receita Bar (PDV + Pista)</span><Icon name="beer" size={16} className="text-amber-600" />
+              </div>
+              <div className="text-2xl font-black text-amber-600 dark:text-amber-400 font-mono mt-2">{formatBRL(metrics.barRevenue)}</div>
+              <div className="text-[11px] text-slate-500 mt-1">Bruto Total: <strong className="text-slate-900 dark:text-white">{formatBRL(metrics.grossRevenue)}</strong></div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-slate-500 font-bold">
+                <span>Lucro Operacional Baile</span><Icon name="trending-up" size={16} className="text-sky-600" />
+              </div>
+              <div className="text-2xl font-black text-sky-600 dark:text-sky-400 font-mono mt-2">{formatBRL(metrics.operationalProfit)}</div>
+              <div className="text-[11px] text-slate-500 mt-1">Custos diretos: {formatBRL(metrics.varCost + metrics.staffCost)}</div>
+            </div>
+
+            <div className={`bg-white dark:bg-slate-900 border-2 rounded-2xl p-4 shadow-sm ${metrics.realNetProfit >= 0 ? "border-emerald-400" : "border-red-400"}`}>
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 font-bold">
+                <span>Lucro Líquido Real</span><Icon name="wallet" size={16} className="text-emerald-600" />
+              </div>
+              <div className={`text-2xl font-black font-mono mt-2 ${metrics.realNetProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-600"}`}>
+                {formatBRL(metrics.realNetProfit)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-1">Após rateio fixo ({formatBRL(metrics.fixedAllocated)})</div>
+            </div>
+          </div>
+
+          {!isMonthView && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-500/30 rounded-2xl p-4 shadow-sm flex items-center justify-between">
+                <div>
+                  <span className="text-[10px] font-black uppercase text-emerald-700 dark:text-emerald-400 block">Gaveta Dinheiro — Bilheteria / Portaria</span>
+                  <p className="text-xs text-slate-500 mt-0.5">Troco {formatBRL(metrics.portariaFloat)} + Dinheiro {formatBRL(metrics.gateCash)}</p>
+                </div>
+                <div className="text-right">
+                  <span className="text-xl font-black font-mono text-emerald-700 dark:text-emerald-400">{formatBRL(metrics.portariaFloat + metrics.gateCash)}</span>
+                  <span className="block text-[10px] text-slate-500">Em espécie na gaveta</span>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-500/30 rounded-2xl p-4 shadow-sm flex items-center justify-between">
+                <div>
+                  <span className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-400 block">Gaveta Dinheiro — Caixa do Bar</span>
+                  <p className="text-xs text-slate-500 mt-0.5">Troco {formatBRL(metrics.barFloat)} + Dinheiro {formatBRL(metrics.barCash)}</p>
+                </div>
+                <div className="text-right">
+                  <span className="text-xl font-black font-mono text-amber-700 dark:text-amber-400">{formatBRL(metrics.barFloat + metrics.barCash)}</span>
+                  <span className="block text-[10px] text-slate-500">Em espécie na gaveta</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+            <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <Icon name="minus-circle" size={16} className="text-rose-600" />
+              Lançar Saída / Despesa Variável do Evento
+            </h3>
+            <form onSubmit={handleQuickExpense} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <select value={expCat} onChange={e => setExpCat(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-900 dark:text-white">
+                <option>Compra Bebidas / Gelo</option>
+                <option>Insumos Janta Domingo</option>
+                <option>Cachê Banda</option>
+                <option>Segurança / Divulgação</option>
+              </select>
+              <input type="text" required placeholder="Descrição da saída..." value={expDesc} onChange={e => setExpDesc(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-900 dark:text-white" />
+              <input type="number" step="0.01" required placeholder="Valor R$" value={expAmount} onChange={e => setExpAmount(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-mono text-slate-900 dark:text-white" />
+              <button type="submit" className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs">Lançar Saída</button>
+            </form>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // PORTARIA / BILHETERIA
+    // =========================================================================
+    function PortariaView({ activeEvent, tickets, setTickets, currentUser, onUpdateFloat, dbSync, recordAudit, showToast }) {
+      const eventTickets = useMemo(() => tickets.filter(t => t.eventId === activeEvent.id), [tickets, activeEvent.id]);
+
+      const stats = useMemo(() => {
+        const pix = eventTickets.filter(t => t.method === "PIX").reduce((a, b) => a + b.qty, 0);
+        const cash = eventTickets.filter(t => t.method === "DINHEIRO").reduce((a, b) => a + b.qty, 0);
+        const card = eventTickets.filter(t => t.method === "CARTAO").reduce((a, b) => a + b.qty, 0);
+        const courtesy = eventTickets.filter(t => t.method === "CORTESIA").reduce((a, b) => a + b.qty, 0);
+        const totalUsed = pix + cash + card + courtesy;
+        const remainingBands = Math.max(0, activeEvent.initialWristbands - totalUsed);
+        const totalRevenue = eventTickets.reduce((a, b) => a + b.total, 0);
+        const cashTotal = eventTickets.filter(t => t.method === "DINHEIRO").reduce((a, b) => a + b.total, 0);
+        const digitalTotal = totalRevenue - cashTotal;
+        return { pix, cash, card, courtesy, totalUsed, remainingBands, totalRevenue, cashTotal, digitalTotal };
+      }, [eventTickets, activeEvent.initialWristbands]);
+
+      const registerEntry = (qty, method) => {
+        const isCourtesy = method === "CORTESIA";
+        const unitPrice = isCourtesy ? 0 : activeEvent.ticketPrice;
+        const total = qty * unitPrice;
+
+        const entry = {
+          id: `tkt-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+          eventId: activeEvent.id,
+          qty, unitPrice, total, method, isCourtesy,
+          createdAt: getNowISO(),
+          operator: currentUser.name
+        };
+
+        setTickets(prev => [entry, ...prev]);
+        dbSync("tickets", "insert", mappers.ticketToDb(entry));
+        recordAudit({
+          module: "Portaria",
+          action: "CREATE",
+          description: `Registrou +${qty} entrada(s) ${method} (${formatBRL(total)})`,
+          eventId: activeEvent.id,
+          newValue: entry
+        });
+        showToast(`+${qty} ${method} registrado! (${formatBRL(total)})`);
+      };
+
+      const portariaFloat = activeEvent.portariaInitialFloat ?? DEFAULT_FLOAT;
+
+      return (
+        <div className="space-y-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-emerald-500/40 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <span className="text-xs font-black uppercase text-emerald-600 dark:text-emerald-400">Bilheteria Ativa • {activeEvent.dayOfWeek}</span>
+              <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-0.5">{activeEvent.title}</h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">{activeEvent.dinnerNote}</p>
+            </div>
+            <div className="bg-amber-50 dark:bg-slate-950 border border-amber-300 rounded-2xl px-4 py-3 text-right shrink-0">
+              <span className="text-[10px] font-bold uppercase text-amber-800 dark:text-slate-400 block">Ingresso Único</span>
+              <span className="text-2xl sm:text-3xl font-black font-mono text-amber-600 dark:text-amber-400">{formatBRL(activeEvent.ticketPrice)}</span>
+            </div>
+          </div>
+
+          <InitialFloatBanner
+            title="Bilheteria / Portaria"
+            floatAmount={portariaFloat}
+            cashSales={stats.cashTotal}
+            digitalSales={stats.digitalTotal}
+            onSaveFloat={onUpdateFloat}
+            accent="emerald"
+          />
+
+          <div className="grid grid-cols-3 gap-3">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 text-center shadow-sm">
+              <span className="text-[10px] font-bold uppercase text-slate-500 block">Lote Inicial</span>
+              <span className="text-xl sm:text-2xl font-black font-mono">{activeEvent.initialWristbands}</span>
+            </div>
+            <div className="bg-emerald-50 dark:bg-slate-900 border border-emerald-300 rounded-2xl p-3.5 text-center shadow-sm">
+              <span className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400 block">Entregues</span>
+              <span className="text-xl sm:text-2xl font-black font-mono text-emerald-700 dark:text-emerald-400">{stats.totalUsed}</span>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 text-center shadow-sm">
+              <span className="text-[10px] font-bold uppercase text-slate-500 block">Restantes</span>
+              <span className="text-xl sm:text-2xl font-black font-mono text-amber-600 dark:text-amber-400">{stats.remainingBands}</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {[
+              { key: "PIX", label: "PIX", count: stats.pix, btn: "bg-emerald-600 hover:bg-emerald-500", sub: "bg-emerald-100 text-emerald-800 border-emerald-300", border: "border-emerald-300" },
+              { key: "DINHEIRO", label: "DINHEIRO", count: stats.cash, btn: "bg-amber-500 hover:bg-amber-400", sub: "bg-amber-100 text-amber-800 border-amber-300", border: "border-amber-300" },
+              { key: "CARTAO", label: "CARTÃO", count: stats.card, btn: "bg-sky-600 hover:bg-sky-500", sub: "bg-sky-100 text-sky-800 border-sky-300", border: "border-sky-300" },
+              { key: "CORTESIA", label: "CORTESIA", count: stats.courtesy, btn: "bg-purple-600 hover:bg-purple-500", sub: "bg-purple-100 text-purple-800 border-purple-300", border: "border-purple-300" }
+            ].map(item => (
+              <div key={item.key} className={`bg-white dark:bg-slate-900 border-2 ${item.border} dark:border-slate-700 rounded-2xl p-4 shadow-sm space-y-3`}>
+                <div className="flex justify-between items-center">
+                  <span className="font-black text-slate-900 dark:text-white text-sm">{item.label} ({item.count} un)</span>
+                  <span className="font-mono text-xs text-slate-500">
+                    {item.key === "CORTESIA" ? "R$ 0,00" : formatBRL(item.count * activeEvent.ticketPrice)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <button onClick={() => registerEntry(1, item.key)} className={`col-span-2 h-16 rounded-2xl ${item.btn} text-white font-black text-xl active:scale-95 transition shadow-md`}>
+                    +1 {item.label}
+                  </button>
+                  <button onClick={() => registerEntry(5, item.key)} className={`h-16 rounded-2xl ${item.sub} border font-black text-lg active:scale-95 transition`}>
+                    +5
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // BAR PDV TURBO
+    // =========================================================================
+    function BarPdvView({
+      activeEvent, barProducts, inventory, setInventory, barSales, setBarSales,
+      currentUser, onUpdateFloat, dbSync, recordAudit, showToast, setActiveTab, activeWaitersCount, lowStockItems
+    }) {
+      const [selectedCategory, setSelectedCategory] = useState("Todos");
+      const [searchQuery, setSearchQuery] = useState("");
+      const [cart, setCart] = useState([]);
+      const [paymentMethod, setPaymentMethod] = useState("PIX");
+      const [posMode, setPosMode] = useState("INSTANT_FIXED");
+      const [quickModalProduct, setQuickModalProduct] = useState(null);
+      const [cashReceived, setCashReceived] = useState("");
+      const [mobileCartOpen, setMobileCartOpen] = useState(false);
+
+      const [refundTargetSale, setRefundTargetSale] = useState(null);
+      const [adminPinInput, setAdminPinInput] = useState("");
+      const [pinError, setPinError] = useState("");
+
+      const activeProducts = useMemo(() => barProducts.filter(p => p.active !== false), [barProducts]);
+      const dynamicCategories = useMemo(() => ["Todos", ...Array.from(new Set(activeProducts.map(p => p.category)))], [activeProducts]);
+
+      const eventSales = useMemo(() => barSales.filter(s => s.eventId === activeEvent.id), [barSales, activeEvent.id]);
+      const completedBarSales = useMemo(() => eventSales.filter(s => s.status === "COMPLETED"), [eventSales]);
+      const barCashSales = useMemo(() => completedBarSales.filter(s => s.method === "DINHEIRO").reduce((a, b) => a + b.total, 0), [completedBarSales]);
+      const barDigitalSales = useMemo(() => completedBarSales.filter(s => s.method !== "DINHEIRO").reduce((a, b) => a + b.total, 0), [completedBarSales]);
+
+      const getCategoryStyle = (cat) => {
+        if (cat.includes("Cerveja")) return { border: "border-amber-300 dark:border-amber-500/45", bg: "bg-amber-50/70 dark:bg-slate-900", badge: "bg-amber-100 text-amber-800 border-amber-300", price: "text-amber-700 dark:text-amber-400" };
+        if (cat.includes("Sem Álcool")) return { border: "border-cyan-300 dark:border-cyan-500/45", bg: "bg-cyan-50/70 dark:bg-slate-900", badge: "bg-cyan-100 text-cyan-800 border-cyan-300", price: "text-cyan-700 dark:text-cyan-400" };
+        if (cat.includes("Combo") || cat.includes("Dose")) return { border: "border-purple-300 dark:border-purple-500/45", bg: "bg-purple-50/70 dark:bg-slate-900", badge: "bg-purple-100 text-purple-800 border-purple-300", price: "text-purple-700 dark:text-purple-400" };
+        return { border: "border-emerald-300 dark:border-emerald-500/45", bg: "bg-emerald-50/70 dark:bg-slate-900", badge: "bg-emerald-100 text-emerald-800 border-emerald-300", price: "text-emerald-700 dark:text-emerald-400" };
+      };
+
+      const getProductStockStatus = (prod) => {
+        const mainRec = prod.recipe?.[0];
+        if (!mainRec) return { isOut: false, isLow: false, label: "" };
+        const inv = inventory.find(i => i.id === mainRec.inventoryId);
+        if (!inv) return { isOut: false, isLow: false, label: "" };
+        const isLow = inv.stock <= inv.minStock;
+        if (inv.unit === "ml") {
+          const sealed = Math.floor(inv.stock / inv.packSize);
+          const openMl = inv.stock % inv.packSize;
+          if (prod.requiresSealedBottle) {
+            return { isOut: sealed < 1, isLow: sealed <= 2, label: sealed < 1 ? "SEM GARRAFA LACRADA" : `${sealed} gfa(s) lacrada(s)` };
+          }
+          const dosesLeft = Math.floor(inv.stock / mainRec.qty);
+          return { isOut: dosesLeft < 1, isLow, label: dosesLeft < 1 ? "ESGOTADO" : `${dosesLeft} doses (${openMl > 0 ? openMl + "ml" : sealed + " gfas"})` };
+        }
+        const isOut = inv.stock < mainRec.qty;
+        return { isOut, isLow, label: isOut ? "ESGOTADO" : `${inv.stock} ${inv.unit}` };
+      };
+
+      const filteredProducts = useMemo(() => activeProducts.filter(p =>
+        (selectedCategory === "Todos" || p.category === selectedCategory) &&
+        (!searchQuery || p.name.toLowerCase().includes(searchQuery.toLowerCase()))
+      ), [activeProducts, selectedCategory, searchQuery]);
+
+      const cartTotal = useMemo(() => cart.reduce((acc, item) => acc + item.price * item.qty, 0), [cart]);
+      const cartItemsCount = useMemo(() => cart.reduce((acc, item) => acc + item.qty, 0), [cart]);
+      const changeDue = useMemo(() => {
+        const paid = parseFloat(cashReceived);
+        return (!isNaN(paid) && paid > cartTotal) ? paid - cartTotal : 0;
+      }, [cashReceived, cartTotal]);
+
+      const addToCart = (product) => {
+        setCart(prev => {
+          const ex = prev.find(i => i.productId === product.id);
+          if (ex) return prev.map(i => i.productId === product.id ? { ...i, qty: i.qty + 1 } : i);
+          return [...prev, { productId: product.id, name: product.name, price: product.price, qty: 1 }];
+        });
+      };
+
+      const updateCartQty = (productId, delta) => {
+        setCart(prev => prev.map(i => i.productId === productId ? { ...i, qty: i.qty + delta } : i).filter(i => i.qty > 0));
+      };
+
+      const deductStockForItems = (itemsList, multiplier = 1) => {
+        setInventory(prevInv => {
+          const updated = prevInv.map(invItem => ({ ...invItem }));
+          const touchedIds = new Set();
+          itemsList.forEach(soldItem => {
+            const productDef = barProducts.find(p => p.id === soldItem.productId);
+            if (!productDef || !productDef.recipe) return;
+            productDef.recipe.forEach(rec => {
+              const target = updated.find(u => u.id === rec.inventoryId);
+              if (target) {
+                target.stock = Math.max(0, Number((target.stock - rec.qty * soldItem.qty * multiplier).toFixed(2)));
+                touchedIds.add(target.id);
+              }
+            });
+          });
+          touchedIds.forEach(id => {
+            const item = updated.find(u => u.id === id);
+            if (item) dbSync("inventory", "update", { stock: item.stock }, "id", item.id);
+          });
+          return updated;
+        });
+      };
+
+      const completeSale = (itemsToSell, methodUsed, sourceTag = "Balcão Bar") => {
+        if (!itemsToSell || itemsToSell.length === 0) return;
+        const total = itemsToSell.reduce((acc, i) => acc + i.price * i.qty, 0);
+        const newSale = {
+          id: `sale-${Math.floor(100 + Math.random() * 900)}-${Date.now().toString().slice(-4)}`,
+          eventId: activeEvent.id,
+          items: itemsToSell,
+          total,
+          method: methodUsed,
+          sourceTag,
+          status: "COMPLETED",
+          createdAt: getNowISO(),
+          operator: currentUser.name
+        };
+
+        deductStockForItems(itemsToSell, 1);
+        setBarSales(prev => [newSale, ...prev]);
+        dbSync("bar_sales", "insert", mappers.saleToDb(newSale));
+
+        const summaryText = itemsToSell.map(i => `${i.qty}x ${i.name}`).join(", ");
+        recordAudit({
+          module: "Bar",
+          action: "CREATE",
+          description: `[${sourceTag}] Vendeu ${summaryText} (${formatBRL(total)}) no ${methodUsed}`,
+          eventId: activeEvent.id,
+          newValue: newSale
+        });
+
+        setCart([]);
+        setCashReceived("");
+        setMobileCartOpen(false);
+        setQuickModalProduct(null);
+        showToast(`⚡ ${summaryText} • ${formatBRL(total)} (${methodUsed})`);
+      };
+
+      const handleProductCardTap = (prod) => {
+        if (posMode === "INSTANT_FIXED") {
+          completeSale([{ productId: prod.id, name: prod.name, price: prod.price, qty: 1 }], paymentMethod);
+        } else if (posMode === "INSTANT_MODAL") {
+          setQuickModalProduct(prod);
+        } else {
+          addToCart(prod);
+          showToast(`+1 ${prod.name} na comanda`, "info");
+        }
+      };
+
+      const handleConfirmRefund = (e) => {
+        e.preventDefault();
+        if (adminPinInput !== (currentUser.pin || ADMIN_PIN)) {
+          setPinError("PIN de Administrador inválido! (Padrão: 1234)");
+          return;
+        }
+        if (!refundTargetSale) return;
+
+        deductStockForItems(refundTargetSale.items, -1);
+        setBarSales(prev => prev.map(s =>
+          s.id === refundTargetSale.id ? { ...s, status: "REFUNDED", refundedBy: "Admin (PIN)" } : s
+        ));
+        dbSync("bar_sales", "update", { status: "REFUNDED", refunded_by: "Admin (PIN)" }, "id", refundTargetSale.id);
+
+        recordAudit({
+          module: "Bar",
+          action: "REFUND",
+          description: `ESTORNOU venda #${refundTargetSale.id} (${formatBRL(refundTargetSale.total)}) — Autorizado via PIN`,
+          eventId: activeEvent.id,
+          oldValue: { sale_id: refundTargetSale.id, status: "COMPLETED" },
+          newValue: { sale_id: refundTargetSale.id, status: "REFUNDED" }
+        });
+
+        setRefundTargetSale(null);
+        setAdminPinInput("");
+        setPinError("");
+        showToast(`Venda #${refundTargetSale.id} estornada!`, "error");
+      };
+
+      const barFloat = activeEvent.barInitialFloat ?? DEFAULT_FLOAT;
+
+      return (
+        <div className="space-y-4">
+          <InitialFloatBanner
+            title="Caixa do Bar (PDV)"
+            floatAmount={barFloat}
+            cashSales={barCashSales}
+            digitalSales={barDigitalSales}
+            onSaveFloat={onUpdateFloat}
+            accent="amber"
+          />
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button onClick={() => setPosMode("INSTANT_FIXED")} className={`px-3.5 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 border ${posMode === "INSTANT_FIXED" ? "bg-emerald-600 text-white border-emerald-600" : "bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700"}`}>
+                <Icon name="zap" size={16} /> 1-TOQUE DIRETO ({paymentMethod})
+              </button>
+              <button onClick={() => setPosMode("INSTANT_MODAL")} className={`px-3.5 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 border ${posMode === "INSTANT_MODAL" ? "bg-sky-600 text-white border-sky-600" : "bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700"}`}>
+                <Icon name="mouse-pointer-click" size={16} /> 1-TOQUE ESCOLHER
+              </button>
+              <button onClick={() => setPosMode("CART")} className={`px-3.5 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 border ${posMode === "CART" ? "bg-amber-500 text-white border-amber-500" : "bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700"}`}>
+                <Icon name="shopping-cart" size={16} /> COMANDA ({cartItemsCount})
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {posMode === "INSTANT_FIXED" && (
+                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+                  {["PIX", "DINHEIRO", "CARTAO"].map(m => (
+                    <button key={m} onClick={() => setPaymentMethod(m)} className={`px-3 py-1.5 rounded-lg text-[11px] font-black ${paymentMethod === m ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-400"}`}>{m}</button>
+                  ))}
+                </div>
+              )}
+              <button onClick={() => setActiveTab("garcons")} className="px-3.5 py-2.5 rounded-xl bg-purple-100 dark:bg-purple-600/25 border border-purple-300 text-purple-800 dark:text-purple-200 text-xs font-black flex items-center gap-2">
+                <Icon name="user-check" size={16} /> Garçons Pista {activeWaitersCount > 0 && `(${activeWaitersCount})`}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-8 space-y-3.5">
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="text" placeholder="Buscar bebida/dose..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
+                  className="sm:w-56 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-slate-900 dark:text-white shadow-sm"
+                />
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  {dynamicCategories.map(cat => (
+                    <button key={cat} onClick={() => setSelectedCategory(cat)} className={`px-3.5 py-2.5 rounded-xl text-xs font-black whitespace-nowrap shadow-sm ${selectedCategory === cat ? "bg-slate-900 dark:bg-white text-white dark:text-slate-950" : "bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300"}`}>
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {filteredProducts.map(prod => {
+                  const stockInfo = getProductStockStatus(prod);
+                  const style = getCategoryStyle(prod.category);
+                  const inCartItem = cart.find(c => c.productId === prod.id);
+                  return (
+                    <div key={prod.id} className={`relative rounded-2xl border-2 ${style.border} ${style.bg} p-3.5 shadow-sm flex flex-col justify-between transition select-none ${stockInfo.isOut ? "opacity-45 grayscale" : "active:scale-[0.97]"}`}>
+                      {inCartItem && (
+                        <span className="absolute -top-2.5 -right-2.5 w-7 h-7 rounded-full bg-slate-900 text-amber-400 font-black text-xs flex items-center justify-center shadow-lg border-2 border-white">
+                          {inCartItem.qty}
+                        </span>
+                      )}
+                      <button type="button" disabled={stockInfo.isOut} onClick={() => handleProductCardTap(prod)} className="text-left w-full flex-1 flex flex-col justify-between">
+                        <div className="flex items-center justify-between gap-1 w-full mb-2 flex-wrap">
+                          <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${style.badge}`}>{prod.badge}</span>
+                          {stockInfo.label && (
+                            <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${stockInfo.isOut ? "bg-red-600 text-white" : stockInfo.isLow ? "bg-red-100 text-red-700 animate-pulse-fast" : "text-slate-500"}`}>
+                              {stockInfo.label}
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white leading-tight">{prod.name}</h4>
+                        <div className="mt-2.5 flex items-baseline justify-between w-full">
+                          <span className={`text-xl sm:text-2xl font-black font-mono ${style.price}`}>{formatBRL(prod.price)}</span>
+                          <span className="text-[10px] font-black uppercase text-slate-700 dark:text-slate-200 bg-white/80 dark:bg-black/30 px-2 py-1 rounded-lg">
+                            {posMode === "INSTANT_FIXED" ? `⚡ ${paymentMethod}` : posMode === "INSTANT_MODAL" ? "⚡ Vender" : "+ Comanda"}
+                          </span>
+                        </div>
+                      </button>
+                      {posMode !== "CART" && (
+                        <div className="mt-2.5 pt-2 border-t border-slate-300/60 dark:border-white/10">
+                          <button type="button" disabled={stockInfo.isOut} onClick={() => addToCart(prod)} className="w-full py-1.5 rounded-lg bg-white/90 dark:bg-white/10 text-slate-800 dark:text-white text-[11px] font-bold flex items-center justify-center gap-1 border border-slate-200 dark:border-transparent">
+                            <Icon name="plus" size={13} /> Somar na Comanda
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="hidden lg:block lg:col-span-4 space-y-4">
+              <CartAndChangePanel
+                cart={cart} setCart={setCart} updateCartQty={updateCartQty} cartTotal={cartTotal}
+                paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod}
+                cashReceived={cashReceived} setCashReceived={setCashReceived} changeDue={changeDue}
+                completeSale={completeSale}
+              />
+              <RecentBarSalesList
+                eventSales={eventSales} activeEvent={activeEvent}
+                onRequestRefund={(sale) => { setRefundTargetSale(sale); setAdminPinInput(""); setPinError(""); }}
+              />
+            </div>
+          </div>
+
+          {cart.length > 0 && (
+            <div className="lg:hidden fixed bottom-16 inset-x-3 z-30">
+              <button onClick={() => setMobileCartOpen(true)} className="w-full py-3.5 px-4 rounded-2xl bg-slate-900 text-white font-black shadow-2xl flex items-center justify-between border-2 border-amber-400">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-7 h-7 rounded-full bg-amber-400 text-slate-950 text-xs font-black flex items-center justify-center">{cartItemsCount}</span>
+                  <span className="text-sm">Ver Comanda / Fechar</span>
+                </div>
+                <span className="text-lg font-mono">{formatBRL(cartTotal)} →</span>
+              </button>
+            </div>
+          )}
+
+          {mobileCartOpen && (
+            <div className="lg:hidden fixed inset-0 z-50 bg-slate-950/70 flex flex-col justify-end p-3">
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 max-h-[88vh] overflow-y-auto space-y-3 shadow-2xl">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-black">Fechamento de Comanda</span>
+                  <button onClick={() => setMobileCartOpen(false)} className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800"><Icon name="x" size={18} /></button>
+                </div>
+                <CartAndChangePanel
+                  cart={cart} setCart={setCart} updateCartQty={updateCartQty} cartTotal={cartTotal}
+                  paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod}
+                  cashReceived={cashReceived} setCashReceived={setCashReceived} changeDue={changeDue}
+                  completeSale={completeSale}
+                />
+              </div>
+            </div>
+          )}
+
+          {quickModalProduct && (
+            <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+              <div className="bg-white dark:bg-slate-900 border-2 border-sky-400 rounded-3xl max-w-md w-full p-5 space-y-5 shadow-2xl">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <span className="text-xs font-bold text-sky-600 uppercase">Venda 1-Toque</span>
+                    <h3 className="text-xl font-black mt-0.5">{quickModalProduct.name}</h3>
+                    <div className="text-3xl font-black font-mono text-amber-600 mt-1">{formatBRL(quickModalProduct.price)}</div>
+                  </div>
+                  <button onClick={() => setQuickModalProduct(null)} className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800"><Icon name="x" size={20} /></button>
+                </div>
+                <div className="grid grid-cols-1 gap-3">
+                  <button onClick={() => completeSale([{ productId: quickModalProduct.id, name: quickModalProduct.name, price: quickModalProduct.price, qty: 1 }], "PIX")} className="h-16 rounded-2xl bg-emerald-600 text-white font-black text-lg">CONFIRMAR NO PIX</button>
+                  <button onClick={() => completeSale([{ productId: quickModalProduct.id, name: quickModalProduct.name, price: quickModalProduct.price, qty: 1 }], "DINHEIRO")} className="h-16 rounded-2xl bg-amber-500 text-white font-black text-lg">CONFIRMAR EM DINHEIRO</button>
+                  <button onClick={() => completeSale([{ productId: quickModalProduct.id, name: quickModalProduct.name, price: quickModalProduct.price, qty: 1 }], "CARTAO")} className="h-16 rounded-2xl bg-sky-600 text-white font-black text-lg">CONFIRMAR NO CARTÃO</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {refundTargetSale && (
+            <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+              <form onSubmit={handleConfirmRefund} className="bg-white dark:bg-slate-900 border-2 border-red-500 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+                <h3 className="text-lg font-black text-red-600">Autorização de Estorno</h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Estornar venda <strong>#{refundTargetSale.id}</strong> ({formatBRL(refundTargetSale.total)}).
+                </p>
+                <input type="password" maxLength={4} autoFocus required value={adminPinInput} onChange={e => setAdminPinInput(e.target.value)} placeholder="PIN Admin (1234)" className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-4 py-3 text-center text-xl font-mono tracking-widest" />
+                {pinError && <p className="text-xs text-red-600 font-bold">{pinError}</p>}
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setRefundTargetSale(null)} className="flex-1 py-3 rounded-xl bg-slate-200 dark:bg-slate-800 font-bold text-xs">Cancelar</button>
+                  <button type="submit" className="flex-1 py-3 rounded-xl bg-red-600 text-white font-black text-xs">Confirmar</button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function CartAndChangePanel({ cart, setCart, updateCartQty, cartTotal, paymentMethod, setPaymentMethod, cashReceived, setCashReceived, changeDue, completeSale }) {
+      return (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+            <h3 className="font-black text-base flex items-center gap-2"><Icon name="shopping-bag" size={18} className="text-amber-600" /> Comanda Múltipla</h3>
+            {cart.length > 0 && <button onClick={() => { setCart([]); setCashReceived(""); }} className="text-xs text-rose-600 font-bold">Limpar</button>}
+          </div>
+          {cart.length === 0 ? (
+            <div className="py-5 text-center text-xs text-slate-500 border border-dashed border-slate-300 rounded-xl px-3">Toque em <strong>+ Somar na Comanda</strong> nos produtos.</div>
+          ) : (
+            <div className="space-y-2 max-h-52 overflow-y-auto">
+              {cart.map(item => (
+                <div key={item.productId} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold truncate">{item.name}</div>
+                    <div className="text-[11px] text-amber-600 font-mono font-bold">{formatBRL(item.price * item.qty)}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button onClick={() => updateCartQty(item.productId, -1)} className="w-8 h-8 rounded-lg bg-slate-200 dark:bg-slate-800 font-black">-</button>
+                    <span className="w-6 text-center text-xs font-black">{item.qty}</span>
+                    <button onClick={() => updateCartQty(item.productId, 1)} className="w-8 h-8 rounded-lg bg-slate-200 dark:bg-slate-800 font-black">+</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="grid grid-cols-3 gap-2">
+            {["PIX", "DINHEIRO", "CARTAO"].map(m => (
+              <button key={m} onClick={() => setPaymentMethod(m)} className={`py-2.5 rounded-xl text-xs font-black border ${paymentMethod === m ? "bg-amber-500 text-white border-amber-500" : "bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700"}`}>{m}</button>
+            ))}
+          </div>
+          {paymentMethod === "DINHEIRO" && cart.length > 0 && (
+            <div className="bg-amber-50 dark:bg-slate-950 border border-amber-300 rounded-xl p-3 space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="font-bold text-slate-600">Notas:</span>
+                <div className="flex gap-1">
+                  {[20, 50, 100, 200].map(n => <button key={n} type="button" onClick={() => setCashReceived(String(n))} className="px-2 py-1 rounded bg-white dark:bg-slate-800 border border-amber-300 text-[10px] font-mono font-bold">R${n}</button>)}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 items-center">
+                <input type="number" placeholder="Recebido R$" value={cashReceived} onChange={e => setCashReceived(e.target.value)} className="bg-white dark:bg-slate-900 border border-slate-300 rounded-lg px-2.5 py-2 text-sm font-mono" />
+                <div className="text-right">
+                  <span className="text-[10px] font-bold text-slate-500 block uppercase">Troco</span>
+                  <span className={`text-lg font-black font-mono ${changeDue > 0 ? "text-emerald-600" : "text-slate-400"}`}>{formatBRL(changeDue)}</span>
+                </div>
+              </div>
+            </div>
+          )}
+          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex justify-between"><span className="text-xs font-bold text-slate-500 uppercase">Total</span><span className="text-2xl font-black font-mono">{formatBRL(cartTotal)}</span></div>
+            <button disabled={cart.length === 0} onClick={() => completeSale(cart, paymentMethod)} className="w-full py-3.5 rounded-xl bg-emerald-600 disabled:opacity-40 text-white font-black text-sm">Finalizar no {paymentMethod}</button>
+          </div>
+        </div>
+      );
+    }
+
+    function RecentBarSalesList({ eventSales, activeEvent, onRequestRefund }) {
+      return (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+          <h3 className="text-xs font-black uppercase text-slate-500">Últimas Vendas ({activeEvent.dayOfWeek})</h3>
+          <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            {eventSales.map(sale => {
+              const isRef = sale.status === "REFUNDED";
+              return (
+                <div key={sale.id} className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${isRef ? "bg-red-50 border-red-300 opacity-75" : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800"}`}>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-mono font-bold">#{sale.id.slice(0, 8)}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">{sale.method}</span>
+                      {isRef && <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-black">ESTORNADA</span>}
+                    </div>
+                    <p className="text-slate-500 truncate mt-0.5">{sale.items.map(i => `${i.qty}x ${i.name}`).join(", ")}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className={`font-mono font-black ${isRef ? "line-through text-red-600" : ""}`}>{formatBRL(sale.total)}</span>
+                    {!isRef && (
+                      <button onClick={() => onRequestRefund(sale)} className="p-1.5 rounded-lg bg-red-100 text-red-600 border border-red-200">
+                        <Icon name="rotate-ccw" size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // GARÇONS VOLANTES
+    // =========================================================================
+    function GarconsVolantesView({
+      activeEvent, barProducts, waiters, setWaiters, waiterLoads, setWaiterLoads,
+      inventory, setInventory, barSales, setBarSales, currentUser, dbSync, recordAudit, showToast
+    }) {
+      const [loadModalMode, setLoadModalMode] = useState(null);
+      const [targetLoadId, setTargetLoadId] = useState(null);
+      const [selectedWaiterId, setSelectedWaiterId] = useState(waiters[0]?.id || "");
+      const [newWaiterName, setNewWaiterName] = useState("");
+      const [changeFloatInput, setChangeFloatInput] = useState("100");
+      const [draftItems, setDraftItems] = useState([]);
+
+      const [settleLoad, setSettleLoad] = useState(null);
+      const [returnedCounts, setReturnedCounts] = useState({});
+      const [cashDelivered, setCashDelivered] = useState("");
+      const [digitalReceived, setDigitalReceived] = useState("0");
+
+      const trayEligibleProducts = useMemo(() => barProducts.filter(p => p.active !== false && !p.requiresSealedBottle), [barProducts]);
+      const eventLoads = useMemo(() => waiterLoads.filter(l => l.eventId === activeEvent.id), [waiterLoads, activeEvent.id]);
+      const activeLoads = eventLoads.filter(l => l.status === "ACTIVE");
+      const settledLoads = eventLoads.filter(l => l.status === "SETTLED");
+
+      const adjustMainStock = (itemsList, multiplier) => {
+        setInventory(prevInv => {
+          const updated = prevInv.map(inv => ({ ...inv }));
+          const touched = new Set();
+          itemsList.forEach(entry => {
+            const prodDef = barProducts.find(p => p.id === entry.productId);
+            if (!prodDef) return;
+            prodDef.recipe.forEach(rec => {
+              const target = updated.find(u => u.id === rec.inventoryId);
+              if (target) {
+                target.stock = Math.max(0, Number((target.stock - rec.qty * entry.qty * multiplier).toFixed(2)));
+                touched.add(target.id);
+              }
+            });
+          });
+          touched.forEach(id => {
+            const it = updated.find(u => u.id === id);
+            if (it) dbSync("inventory", "update", { stock: it.stock }, "id", it.id);
+          });
+          return updated;
+        });
+      };
+
+      const updateDraftQty = (prod, delta) => {
+        setDraftItems(prev => {
+          const found = prev.find(i => i.productId === prod.id);
+          if (found) return prev.map(i => i.productId === prod.id ? { ...i, qty: i.qty + delta } : i).filter(i => i.qty > 0);
+          if (delta > 0) return [...prev, { productId: prod.id, name: prod.name, price: prod.price, qty: delta }];
+          return prev;
+        });
+      };
+
+      const handleConfirmLoadOrRestock = (e) => {
+        e.preventDefault();
+        if (draftItems.length === 0) return;
+        adjustMainStock(draftItems, 1);
+
+        if (loadModalMode === "NEW") {
+          let waiterObj = waiters.find(w => w.id === selectedWaiterId) || waiters[0];
+          if (newWaiterName.trim()) {
+            waiterObj = { id: `wtr-${Date.now()}`, name: newWaiterName.trim(), badge: "Pista Extra" };
+            setWaiters(prev => [...prev, waiterObj]);
+          }
+          const floatVal = parseFloat(changeFloatInput) || 0;
+          const newLoad = {
+            id: `load-${Date.now()}`,
+            eventId: activeEvent.id,
+            waiterId: waiterObj.id,
+            waiterName: waiterObj.name,
+            waiterBadge: waiterObj.badge,
+            changeFloat: floatVal,
+            status: "ACTIVE",
+            createdAt: getNowISO(),
+            items: draftItems.map(d => ({ productId: d.productId, name: d.name, price: d.price, qtyTaken: d.qty, qtyReturned: 0 })),
+            settlement: null
+          };
+          setWaiterLoads(prev => [newLoad, ...prev]);
+          dbSync("waiter_loads", "insert", mappers.loadToDb(newLoad));
+          recordAudit({ module: "Garçons Volantes", action: "CREATE", description: `Saída carga para ${waiterObj.name} + Troco ${formatBRL(floatVal)}`, eventId: activeEvent.id });
+          showToast(`Carga liberada para ${waiterObj.name}!`);
+        } else if (loadModalMode === "RESTOCK" && targetLoadId) {
+          const targetLoad = waiterLoads.find(l => l.id === targetLoadId);
+          if (targetLoad) {
+            const merged = [...targetLoad.items];
+            draftItems.forEach(d => {
+              const ex = merged.find(m => m.productId === d.productId);
+              if (ex) ex.qtyTaken += d.qty;
+              else merged.push({ productId: d.productId, name: d.name, price: d.price, qtyTaken: d.qty, qtyReturned: 0 });
+            });
+            setWaiterLoads(prev => prev.map(l => l.id === targetLoadId ? { ...l, items: merged } : l));
+            dbSync("waiter_loads", "update", { items: merged }, "id", targetLoadId);
+            recordAudit({ module: "Garçons Volantes", action: "UPDATE", description: `Reposição para ${targetLoad.waiterName}`, eventId: activeEvent.id });
+            showToast(`Reposição somada!`);
+          }
+        }
+        setLoadModalMode(null);
+        setDraftItems([]);
+      };
+
+      const settlementCalc = useMemo(() => {
+        if (!settleLoad) return null;
+        let expectedSales = 0;
+        const computedLines = settleLoad.items.map(item => {
+          const ret = Math.min(item.qtyTaken, Math.max(0, parseInt(returnedCounts[item.productId] || 0, 10)));
+          const sold = item.qtyTaken - ret;
+          const subtotal = sold * item.price;
+          expectedSales += subtotal;
+          return { ...item, qtyReturned: ret, qtySold: sold, subtotal };
+        });
+        const totalMustAccount = expectedSales + settleLoad.changeFloat;
+        const cashIn = parseFloat(cashDelivered) || 0;
+        const digitalIn = parseFloat(digitalReceived) || 0;
+        const variance = Number((cashIn + digitalIn - totalMustAccount).toFixed(2));
+        return { computedLines, expectedSales, totalMustAccount, cashIn, digitalIn, variance };
+      }, [settleLoad, returnedCounts, cashDelivered, digitalReceived]);
+
+      const handleConfirmSettlement = (e) => {
+        e.preventDefault();
+        if (!settleLoad || !settlementCalc) return;
+        const returnedList = settlementCalc.computedLines.filter(l => l.qtyReturned > 0).map(l => ({ productId: l.productId, qty: l.qtyReturned }));
+        if (returnedList.length > 0) adjustMainStock(returnedList, -1);
+
+        const soldList = settlementCalc.computedLines.filter(l => l.qtySold > 0).map(l => ({ productId: l.productId, name: l.name, price: l.price, qty: l.qtySold }));
+        if (soldList.length > 0 && settlementCalc.expectedSales > 0) {
+          const netCash = Math.max(0, settlementCalc.expectedSales - settlementCalc.digitalIn);
+          if (netCash > 0) {
+            const s1 = { id: `sale-g-${Date.now()}`, eventId: activeEvent.id, items: soldList, total: netCash, method: "DINHEIRO", sourceTag: `Garçom: ${settleLoad.waiterName}`, status: "COMPLETED", createdAt: getNowISO(), operator: currentUser.name };
+            setBarSales(prev => [s1, ...prev]);
+            dbSync("bar_sales", "insert", mappers.saleToDb(s1));
+          }
+          if (settlementCalc.digitalIn > 0) {
+            const s2 = { id: `sale-gp-${Date.now() + 1}`, eventId: activeEvent.id, items: soldList, total: settlementCalc.digitalIn, method: "PIX", sourceTag: `Garçom: ${settleLoad.waiterName}`, status: "COMPLETED", createdAt: getNowISO(), operator: currentUser.name };
+            setBarSales(prev => [s2, ...prev]);
+            dbSync("bar_sales", "insert", mappers.saleToDb(s2));
+          }
+        }
+
+        const settlementRecord = { expectedSales: settlementCalc.expectedSales, changeFloatReturned: settleLoad.changeFloat, cashDelivered: settlementCalc.cashIn, digitalReceived: settlementCalc.digitalIn, variance: settlementCalc.variance, settledAt: getNowISO() };
+        setWaiterLoads(prev => prev.map(l => l.id === settleLoad.id ? { ...l, status: "SETTLED", items: settlementCalc.computedLines, settlement: settlementRecord } : l));
+        dbSync("waiter_loads", "update", { status: "SETTLED", items: settlementCalc.computedLines, settlement: settlementRecord }, "id", settleLoad.id);
+
+        recordAudit({ module: "Garçons Volantes", action: "UPDATE", description: `Acerto de ${settleLoad.waiterName}: Vendeu ${formatBRL(settlementCalc.expectedSales)}`, eventId: activeEvent.id, newValue: settlementRecord });
+        showToast(`Acerto finalizado!`);
+        setSettleLoad(null);
+      };
+
+      return (
+        <div className="space-y-5">
+          <div className="bg-white dark:bg-slate-900 border border-purple-300 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <span className="text-xs font-black text-purple-600 uppercase">Consignação & Prestação de Contas</span>
+              <h2 className="text-xl font-black mt-0.5">Garçons Volantes ({activeEvent.dayOfWeek})</h2>
+            </div>
+            <button onClick={() => { setLoadModalMode("NEW"); setDraftItems([]); setNewWaiterName(""); }} className="px-5 py-3.5 rounded-2xl bg-purple-600 text-white font-black text-sm flex items-center gap-2 shadow-sm">
+              <Icon name="plus-circle" size={20} /> Nova Saída / Carga Pista
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {activeLoads.map(load => {
+              const potential = load.items.reduce((acc, i) => acc + i.qtyTaken * i.price, 0);
+              return (
+                <div key={load.id} className="bg-white dark:bg-slate-900 border-2 border-purple-300 rounded-2xl p-4 shadow-sm space-y-4">
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">{load.waiterBadge}</span>
+                      <h4 className="text-lg font-black mt-1">{load.waiterName}</h4>
+                      <span className="text-xs text-slate-500">Troco: <strong className="text-amber-600">{formatBRL(load.changeFloat)}</strong></span>
+                    </div>
+                    <div className="text-right bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2 rounded-xl">
+                      <span className="text-[10px] text-slate-500 block uppercase">Carga + Troco</span>
+                      <span className="text-base font-black font-mono">{formatBRL(potential + load.changeFloat)}</span>
+                    </div>
+                  </div>
+                  <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1 text-xs">
+                    {load.items.map(it => <div key={it.productId} className="flex justify-between"><span><strong>{it.qtyTaken}x</strong> {it.name}</span><span className="font-mono text-slate-500">{formatBRL(it.qtyTaken * it.price)}</span></div>)}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button onClick={() => { setLoadModalMode("RESTOCK"); setTargetLoadId(load.id); setDraftItems([]); }} className="py-3 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold text-xs border border-slate-300 dark:border-slate-700">+ Repor Carga</button>
+                    <button onClick={() => { setSettleLoad(load); const r = {}; load.items.forEach(i => r[i.productId] = 0); setReturnedCounts(r); setCashDelivered(""); setDigitalReceived("0"); }} className="py-3 rounded-xl bg-emerald-600 text-white font-black text-xs">Fazer Acerto</button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {settledLoads.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-2">
+              <h3 className="text-xs font-black uppercase text-slate-500">Acertos Finalizados</h3>
+              {settledLoads.map(load => (
+                <div key={load.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex justify-between text-xs">
+                  <span><strong>{load.waiterName}</strong> • Vendas: {formatBRL(load.settlement?.expectedSales)}</span>
+                  <span className="font-black text-emerald-700">{Math.abs(load.settlement?.variance || 0) < 0.01 ? "BATEU 100%" : `Dif: ${formatBRL(load.settlement?.variance)}`}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {loadModalMode && (
+            <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-3">
+              <form onSubmit={handleConfirmLoadOrRestock} className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto shadow-2xl">
+                <div className="flex justify-between items-center">
+                  <h3 className="text-lg font-black">{loadModalMode === "NEW" ? "Nova Saída de Garçom" : "Reposição Rápida"}</h3>
+                  <button type="button" onClick={() => setLoadModalMode(null)}><Icon name="x" size={20} /></button>
+                </div>
+                {loadModalMode === "NEW" && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <select value={selectedWaiterId} onChange={e => setSelectedWaiterId(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2.5 text-xs">
+                      {waiters.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                    </select>
+                    <input type="number" value={changeFloatInput} onChange={e => setChangeFloatInput(e.target.value)} placeholder="Troco R$" className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-mono font-bold" />
+                    <input type="text" value={newWaiterName} onChange={e => setNewWaiterName(e.target.value)} placeholder="Ou nome de novo garçom..." className="sm:col-span-2 bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-xs" />
+                  </div>
+                )}
+                <div className="space-y-2 max-h-60 overflow-y-auto">
+                  {trayEligibleProducts.map(prod => {
+                    const q = draftItems.find(d => d.productId === prod.id)?.qty || 0;
+                    return (
+                      <div key={prod.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 rounded-xl p-2.5 flex justify-between items-center text-xs">
+                        <span className="font-bold">{prod.name}</span>
+                        <div className="flex items-center gap-1.5">
+                          <button type="button" onClick={() => updateDraftQty(prod, -1)} className="w-7 h-7 rounded bg-slate-200 dark:bg-slate-800 font-black">-</button>
+                          <span className="w-6 text-center font-mono font-black">{q}</span>
+                          <button type="button" onClick={() => updateDraftQty(prod, 1)} className="w-7 h-7 rounded bg-slate-200 dark:bg-slate-800 font-black">+</button>
+                          <button type="button" onClick={() => updateDraftQty(prod, 10)} className="px-2 h-7 rounded bg-purple-100 text-purple-800 font-black">+10</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <button type="submit" className="w-full py-3.5 rounded-xl bg-purple-600 text-white font-black text-sm">Confirmar Saída</button>
+              </form>
+            </div>
+          )}
+
+          {settleLoad && settlementCalc && (
+            <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-3">
+              <form onSubmit={handleConfirmSettlement} className="bg-white dark:bg-slate-900 border-2 border-emerald-500 rounded-3xl max-w-xl w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto shadow-2xl">
+                <div className="flex justify-between items-center">
+                  <h3 className="text-lg font-black">Acerto: {settleLoad.waiterName}</h3>
+                  <button type="button" onClick={() => setSettleLoad(null)}><Icon name="x" size={20} /></button>
+                </div>
+                <div className="space-y-2">
+                  {settlementCalc.computedLines.map(line => (
+                    <div key={line.productId} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 rounded-xl p-2.5 flex justify-between items-center text-xs">
+                      <div><div className="font-bold">{line.name}</div><div className="text-slate-500">Levou: {line.qtyTaken}</div></div>
+                      <div className="flex items-center gap-3">
+                        <input type="number" min="0" max={line.qtyTaken} value={returnedCounts[line.productId] ?? 0} onChange={e => setReturnedCounts(prev => ({ ...prev, [line.productId]: e.target.value }))} className="w-14 bg-white dark:bg-slate-900 border border-amber-400 rounded px-2 py-1 text-center font-mono" />
+                        <div className="text-right"><span className="block text-emerald-600 font-bold">Vendeu {line.qtySold}</span><span className="font-mono font-black">{formatBRL(line.subtotal)}</span></div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl text-xs space-y-1">
+                  <div className="flex justify-between"><span>Vendas + Troco:</span><strong className="text-emerald-700">{formatBRL(settlementCalc.totalMustAccount)}</strong></div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <input type="number" step="0.01" required placeholder="Dinheiro R$" value={cashDelivered} onChange={e => setCashDelivered(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono" />
+                  <input type="number" step="0.01" placeholder="Pix/Cartão R$" value={digitalReceived} onChange={e => setDigitalReceived(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono" />
+                </div>
+                <button type="submit" className="w-full py-3.5 rounded-xl bg-emerald-600 text-white font-black text-sm">Confirmar Acerto</button>
+              </form>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // ESTOQUE CONTÍNUO
+    // =========================================================================
+    function EstoqueView({ inventory, setInventory, dbSync, recordAudit, showToast }) {
+      const [filterCat, setFilterCat] = useState("Todos");
+      const [restockModalItem, setRestockModalItem] = useState(null);
+      const [restockPacks, setRestockPacks] = useState("1");
+
+      const categories = ["Todos", "Bebidas", "Sem Álcool", "Destilados", "Gelo & Descartáveis", "Cozinha & Janta"];
+      const filteredInv = useMemo(() => filterCat === "Todos" ? inventory : inventory.filter(i => i.category === filterCat), [inventory, filterCat]);
+
+      const handleRestockSubmit = (e) => {
+        e.preventDefault();
+        const packs = parseFloat(restockPacks);
+        if (!restockModalItem || isNaN(packs) || packs <= 0) return;
+        const addedUnits = packs * restockModalItem.packSize;
+        const newStock = restockModalItem.stock + addedUnits;
+
+        setInventory(prev => prev.map(item => item.id === restockModalItem.id ? { ...item, stock: newStock } : item));
+        dbSync("inventory", "update", { stock: newStock }, "id", restockModalItem.id);
+        recordAudit({ module: "Estoque", action: "UPDATE", description: `Entrada +${addedUnits} ${restockModalItem.unit} em ${restockModalItem.name}`, oldValue: { stock: restockModalItem.stock }, newValue: { stock: newStock } });
+        showToast(`Estoque atualizado!`);
+        setRestockModalItem(null);
+      };
+
+      return (
+        <div className="space-y-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm">
+            <h2 className="text-xl font-black flex items-center gap-2"><Icon name="package-check" size={22} className="text-amber-600" /> Estoque Contínuo & Doses (ml)</h2>
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {categories.map(cat => (
+              <button key={cat} onClick={() => setFilterCat(cat)} className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shadow-sm ${filterCat === cat ? "bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950" : "bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800"}`}>{cat}</button>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {filteredInv.map(item => {
+              const isLow = item.stock <= item.minStock;
+              const packsCount = Math.floor(item.stock / item.packSize);
+              const looseUnits = Number((item.stock % item.packSize).toFixed(1));
+              return (
+                <div key={item.id} className={`bg-white dark:bg-slate-900 border rounded-2xl p-4 shadow-sm flex flex-col justify-between ${isLow ? "border-red-400 ring-1 ring-red-200" : "border-slate-200 dark:border-slate-800"}`}>
+                  <div>
+                    <div className="flex justify-between gap-2 mb-2">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{item.category}</span>
+                      {isLow ? <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-red-600 text-white animate-pulse-fast">COMPRAR</span> : <span className="text-[10px] font-bold text-emerald-600">OK</span>}
+                    </div>
+                    <h4 className="font-bold text-sm">{item.name}</h4>
+                    <div className="mt-3 flex items-baseline justify-between bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+                      <div><span className="text-2xl font-black font-mono">{item.stock}</span><span className="text-xs text-slate-500 ml-1">{item.unit}</span></div>
+                      {item.packSize > 1 && (
+                        <div className="text-right text-xs font-semibold text-amber-700 dark:text-amber-400">
+                          {item.unit === "ml" ? (
+                            <><span>{packsCount} gfa(s) lacrada(s)</span>{looseUnits > 0 && <span className="block text-[10px] text-purple-700">+ 1 aberta ({looseUnits}ml)</span>}</>
+                          ) : (
+                            <><span>≈ {packsCount} {item.packLabel}</span></>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <button onClick={() => { setRestockModalItem(item); setRestockPacks("1"); }} className="mt-3 w-full py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-bold text-xs">
+                    + Registrar Compra / Entrada
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          {restockModalItem && (
+            <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+              <form onSubmit={handleRestockSubmit} className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+                <h3 className="text-base font-black">Entrada: {restockModalItem.name}</h3>
+                <input type="number" step="0.5" min="0.5" required value={restockPacks} onChange={e => setRestockPacks(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2.5 text-lg font-mono" />
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setRestockModalItem(null)} className="flex-1 py-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-bold">Cancelar</button>
+                  <button type="submit" className="flex-1 py-3 rounded-xl bg-emerald-600 text-white font-black text-xs">Confirmar</button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // EDITOR DE CARDÁPIO
+    // =========================================================================
+    function CardapioEditorView({ barProducts, setBarProducts, inventory, dbSync, recordAudit, showToast }) {
+      const [name, setName] = useState("");
+      const [category, setCategory] = useState("Cervejas");
+      const [price, setPrice] = useState("");
+      const [badge, setBadge] = useState("Unidade");
+      const [invId, setInvId] = useState(inventory[0]?.id || "");
+      const [deductQty, setDeductQty] = useState("1");
+      const [requiresSealed, setRequiresSealed] = useState(false);
+
+      const handleCreateProduct = (e) => {
+        e.preventDefault();
+        const numPrice = parseFloat(price);
+        const numQty = parseFloat(deductQty);
+        if (!name.trim() || isNaN(numPrice) || numPrice <= 0) return;
+
+        const created = {
+          id: `prod-${Date.now()}`, name: name.trim(), category, price: numPrice,
+          badge: badge.trim() || category, active: true, requiresSealedBottle: requiresSealed,
+          recipe: invId && numQty > 0 ? [{ inventoryId: invId, qty: numQty }] : []
+        };
+        setBarProducts(prev => [created, ...prev]);
+        dbSync("bar_products", "insert", mappers.prodToDb(created));
+        recordAudit({ module: "Bar", action: "CREATE", description: `Criou botão: ${created.name} (${formatBRL(created.price)})` });
+        setName(""); setPrice("");
+        showToast(`Produto adicionado!`);
+      };
+
+      const handlePriceChange = (prodId, newPriceStr) => {
+        const val = parseFloat(newPriceStr);
+        if (isNaN(val) || val < 0) return;
+        setBarProducts(prev => prev.map(p => p.id === prodId ? { ...p, price: val } : p));
+        dbSync("bar_products", "update", { price: val }, "id", prodId);
+      };
+
+      const handleToggleActive = (prod) => {
+        const nextActive = prod.active === false;
+        setBarProducts(prev => prev.map(p => p.id === prod.id ? { ...p, active: nextActive } : p));
+        dbSync("bar_products", "update", { active: nextActive }, "id", prod.id);
+        showToast(`${prod.name}: ${nextActive ? "Ativo" : "Oculto"}`, "info");
+      };
+
+      return (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <form onSubmit={handleCreateProduct} className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3 h-fit">
+            <h3 className="text-sm font-black">+ Criar Novo Botão no Bar</h3>
+            <input type="text" required placeholder="Nome (Ex: Caipirinha)" value={name} onChange={e => setName(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-xs" />
+            <div className="grid grid-cols-2 gap-2">
+              <select value={category} onChange={e => setCategory(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-2.5 py-2 text-xs">
+                <option>Cervejas</option><option>Sem Álcool</option><option>Combos & Doses</option><option>Cozinha & Porções</option>
+              </select>
+              <input type="number" step="0.50" required placeholder="Preço R$" value={price} onChange={e => setPrice(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold" />
+            </div>
+            <input type="text" placeholder="Etiqueta (Ex: Lata 350ml)" value={badge} onChange={e => setBadge(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-xs" />
+            <select value={invId} onChange={e => setInvId(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-2.5 py-2 text-xs">
+              {inventory.map(inv => <option key={inv.id} value={inv.id}>{inv.name} ({inv.unit})</option>)}
+            </select>
+            <input type="number" step="0.05" min="0.05" value={deductQty} onChange={e => setDeductQty(e.target.value)} className="w-28 bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono" />
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={requiresSealed} onChange={e => setRequiresSealed(e.target.checked)} /> Exigir garrafa lacrada</label>
+            <button type="submit" className="w-full py-3 rounded-xl bg-amber-500 text-white font-black text-xs">Salvar Botão</button>
+          </form>
+
+          <div className="lg:col-span-8 space-y-2.5">
+            {barProducts.map(prod => (
+              <div key={prod.id} className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${prod.active === false ? "opacity-50" : ""}`}>
+                <div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{prod.category}</span>
+                  <h4 className="font-bold text-sm mt-1">{prod.name}</h4>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <input type="number" step="0.50" value={prod.price} onChange={e => handlePriceChange(prod.id, e.target.value)} className="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-2.5 py-1.5 text-sm font-mono font-black text-amber-600" />
+                  <button onClick={() => handleToggleActive(prod)} className={`px-3 py-2 rounded-xl text-xs font-black ${prod.active !== false ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}>
+                    {prod.active !== false ? "Ativo" : "Oculto"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // DESPESAS FIXAS
+    // =========================================================================
+    function DespesasFixasView({ fixedExpenses, setFixedExpenses, dbSync, recordAudit, showToast }) {
+      const [category, setCategory] = useState("Aluguel do Barracão / Salão");
+      const [description, setDescription] = useState("");
+      const [amount, setAmount] = useState("");
+      const [dueDate, setDueDate] = useState("2026-12-10");
+
+      const handleToggleStatus = (expense) => {
+        const nextStatus = expense.status === "PAGO" ? "PENDENTE" : "PAGO";
+        setFixedExpenses(prev => prev.map(f => f.id === expense.id ? { ...f, status: nextStatus } : f));
+        dbSync("fixed_expenses", "update", { status: nextStatus }, "id", expense.id);
+        recordAudit({ module: "Despesas Fixas", action: "UPDATE", description: `Alterou "${expense.description}" para ${nextStatus}` });
+        showToast(`Status: ${nextStatus}`);
+      };
+
+      const handleAddFixed = (e) => {
+        e.preventDefault();
+        const val = parseFloat(amount);
+        if (!description || isNaN(val) || val <= 0) return;
+        const newFix = { id: `fix-${Date.now()}`, category, description, amount: val, dueDate, recurrence: "MENSAL", status: "PENDENTE" };
+        setFixedExpenses(prev => [newFix, ...prev]);
+        dbSync("fixed_expenses", "insert", mappers.fixExpToDb(newFix));
+        setDescription(""); setAmount("");
+        showToast("Despesa fixa cadastrada!");
+      };
+
+      return (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <form onSubmit={handleAddFixed} className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3 h-fit">
+            <h3 className="text-sm font-black">Nova Despesa Fixa</h3>
+            <select value={category} onChange={e => setCategory(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2.5 text-xs">
+              <option>Aluguel do Barracão / Salão</option>
+              <option>Locação de Som e Iluminação</option>
+              <option>Alvarás, Licenças e Bombeiros (PPCI)</option>
+              <option>Taxas ECAD (Direitos Autorais)</option>
+              <option>Energia Elétrica, Água e Internet</option>
+              <option>Contabilidade e Limpeza Predial</option>
+            </select>
+            <input type="text" required placeholder="Descrição..." value={description} onChange={e => setDescription(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2.5 text-xs" />
+            <div className="grid grid-cols-2 gap-2">
+              <input type="number" step="0.01" required placeholder="Valor R$" value={amount} onChange={e => setAmount(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-mono" />
+              <input type="date" required value={dueDate} onChange={e => setDueDate(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2.5 text-xs" />
+            </div>
+            <button type="submit" className="w-full py-3 rounded-xl bg-amber-500 text-white font-black text-xs">Adicionar</button>
+          </form>
+
+          <div className="lg:col-span-8 space-y-2.5">
+            {fixedExpenses.map(item => (
+              <div key={item.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{item.category}</span>
+                  <h4 className="font-bold text-sm mt-1">{item.description}</h4>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-base font-black font-mono">{formatBRL(item.amount)}</span>
+                  <button onClick={() => handleToggleStatus(item)} className={`px-3 py-1.5 rounded-xl text-xs font-black ${item.status === "PAGO" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>{item.status}</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // AGENDA, EQUIPE & FORNECEDORES
+    // =========================================================================
+    function AgendaEquipeView({ events, setEvents, staff, setStaff, contacts, dbSync, recordAudit, showToast }) {
+      const [newBand, setNewBand] = useState("");
+      const [newDate, setNewDate] = useState("2026-12-06");
+      const [newPrice, setNewPrice] = useState("25.00");
+
+      const handleCreateEvent = (e) => {
+        e.preventDefault();
+        if (!newBand || !newDate) return;
+        const dt = new Date(newDate + "T12:00:00");
+        const dayName = dt.getDay() === 0 ? "Domingo" : dt.getDay() === 6 ? "Sábado" : "Especial";
+        const isSun = dayName === "Domingo";
+        const created = {
+          id: `evt-${Date.now()}`, date: newDate, dayOfWeek: dayName,
+          title: isSun ? `Domingão c/ Janta + ${newBand}` : `Baile de Sábado — ${newBand}`,
+          band: newBand, manager: "Contato Direto", whatsapp: "5549999000000",
+          ticketPrice: parseFloat(newPrice) || 30, hasDinner: isSun,
+          dinnerNote: isSun ? "Ingresso Único c/ Janta Inclusa" : "Ingresso Único (Sem Janta)",
+          bandFee: 3000, bandDepositPaid: 0, initialWristbands: 500,
+          portariaInitialFloat: 1000.00, barInitialFloat: 1000.00, status: "Confirmado"
+        };
+        setEvents(prev => [...prev, created]);
+        dbSync("events", "insert", mappers.eventToDb(created));
+        recordAudit({ module: "Agenda", action: "CREATE", description: `Agendou show: ${created.title}` });
+        setNewBand("");
+        showToast(`Show agendado!`);
+      };
+
+      const toggleStaffStatus = (stf) => {
+        const nextStatus = stf.status === "PAGO" ? "PENDENTE" : "PAGO";
+        setStaff(prev => prev.map(s => s.id === stf.id ? { ...s, status: nextStatus } : s));
+        dbSync("staff_schedules", "update", { status: nextStatus }, "id", stf.id);
+      };
+
+      return (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
+            <h2 className="text-lg font-black">Agenda de Shows (Sábados e Domingos)</h2>
+            <form onSubmit={handleCreateEvent} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <input type="date" required value={newDate} onChange={e => setNewDate(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-xs" />
+              <input type="text" required placeholder="Nome da Banda" value={newBand} onChange={e => setNewBand(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-xs" />
+              <input type="number" step="0.01" placeholder="Ingresso R$" value={newPrice} onChange={e => setNewPrice(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono" />
+              <button type="submit" className="bg-amber-500 text-white font-black text-xs rounded-xl py-2.5">+ Agendar Baile</button>
+            </form>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {events.map(ev => (
+                <div key={ev.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">{ev.dayOfWeek} • {ev.date.split("-").reverse().join("/")}</span>
+                  <h4 className="font-bold text-sm">{ev.band}</h4>
+                  <div className="text-xs font-mono font-bold text-emerald-700">Entrada: {formatBRL(ev.ticketPrice)}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+              <h3 className="text-base font-black">Equipe & Diárias</h3>
+              {staff.map(stf => (
+                <div key={stf.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex items-center justify-between text-xs">
+                  <div><div className="font-bold">{stf.name} ({stf.role})</div><div className="text-slate-500 font-mono">Pix: {stf.pixKey}</div></div>
+                  <button onClick={() => toggleStaffStatus(stf)} className={`px-2.5 py-1.5 rounded-lg font-black ${stf.status === "PAGO" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>{formatBRL(stf.dailyRate)} • {stf.status}</button>
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+              <h3 className="text-base font-black">Fornecedores (WhatsApp)</h3>
+              {contacts.map(cnt => (
+                <div key={cnt.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex items-center justify-between text-xs">
+                  <div><div className="font-bold">{cnt.name}</div><p className="text-slate-500">{cnt.note}</p></div>
+                  <a href={`https://wa.me/${cnt.phone}`} target="_blank" rel="noreferrer" className="px-3 py-2 rounded-xl bg-emerald-600 text-white font-black">WhatsApp</a>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // AUDITORIA IMUTÁVEL
+    // =========================================================================
+    function AuditoriaView({ auditLogs }) {
+      const [moduleFilter, setModuleFilter] = useState("ALL");
+      const filteredLogs = useMemo(() => moduleFilter === "ALL" ? auditLogs : auditLogs.filter(l => l.module === moduleFilter), [auditLogs, moduleFilter]);
+
+      return (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex justify-between items-center">
+            <div>
+              <span className="text-xs font-black text-emerald-600 uppercase">Append-Only (Imutável)</span>
+              <h2 className="text-xl font-black">Log de Auditoria</h2>
+            </div>
+            <select value={moduleFilter} onChange={e => setModuleFilter(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 rounded-xl px-3 py-2 text-xs">
+              <option value="ALL">Todos Módulos</option>
+              <option value="Portaria">Portaria</option>
+              <option value="Bar">Bar</option>
+              <option value="Garçons Volantes">Garçons Volantes</option>
+              <option value="Estoque">Estoque</option>
+              <option value="Caixa">Caixa</option>
+              <option value="Despesas Fixas">Despesas Fixas</option>
+            </select>
+          </div>
+          <div className="space-y-2">
+            {filteredLogs.map(log => {
+              const isCritical = log.action === "REFUND" || log.action === "DELETE";
+              return (
+                <div key={log.id} className={`rounded-2xl p-4 border shadow-sm ${isCritical ? "bg-red-50 border-red-300" : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800"}`}>
+                  <div className="flex flex-wrap justify-between gap-2 text-xs mb-1">
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2 py-0.5 rounded font-black text-[10px] ${isCritical ? "bg-red-600 text-white" : "bg-emerald-100 text-emerald-800"}`}>{log.action}</span>
+                      <span className="font-bold text-amber-700">{log.module}</span>
+                      <span className="font-bold">{log.user_name}</span>
+                    </div>
+                    <span className="font-mono text-slate-500">{formatDateTime(log.created_at)}</span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200">{log.description}</p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // APRESENTAÇÃO PARA A PROPRIETÁRIA
+    // =========================================================================
+    function ApresentacaoDonaView() {
+      const pillars = [
+        { title: "1. Fundo de Troco R$ 1.000 (Portaria e Bar)", desc: "Separa o dinheiro físico na gaveta do lucro real das vendas, facilitando o fechamento na madrugada." },
+        { title: "2. Fim das Fugas de Caixa & Estorno c/ PIN", desc: "Operadores só acessam a própria tela. Estornos no bar exigem PIN da proprietária e vão para a auditoria." },
+        { title: "3. PDV Turbo 1-Toque & Cardápio Editável", desc: "Botões grandes por categoria, calculadora de troco e edição livre de preços e novos produtos." },
+        { title: "4. Controle Completo de Garçons da Pista", desc: "Saída consignada + troco, reposições rápidas e prestação de contas automática contando só as sobras." },
+        { title: "5. Estoque de Doses (ml) vs Garrafas Lacradas", desc: "Avisa quantas garrafas fechadas há para combos e quantas doses restam na garrafa aberta." },
+        { title: "6. Sincronização em Nuvem (Vários Celulares)", desc: "Portaria, Bar e Gerência conectados ao mesmo banco Supabase em tempo real." }
+      ];
+      return (
+        <div className="space-y-6">
+          <div className="bg-amber-50 dark:bg-slate-900 border border-amber-300 rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 print-card">
+            <div>
+              <span className="text-xs font-black uppercase text-amber-700">Proposta de Implantação</span>
+              <h1 className="text-2xl sm:text-3xl font-black mt-1">BailePro Live — Gestão Completa</h1>
+            </div>
+            <button onClick={() => window.print()} className="no-print px-5 py-3 rounded-2xl bg-amber-500 text-white font-black text-xs flex items-center gap-2">
+              <Icon name="printer" size={16} /> Imprimir / Salvar PDF
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {pillars.map((p, idx) => (
+              <div key={idx} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-2 print-card">
+                <h3 className="font-black text-base text-amber-700 dark:text-amber-400">{p.title}</h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300">{p.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // SQL & CONEXÃO SUPABASE
+    // =========================================================================
+    function ArquiteturaDeployView({ showToast, onOpenConfig, mode, onSeedSupabase }) {
+      const copySQL = () => {
+        const ta = document.createElement("textarea");
+        ta.value = SUPABASE_SQL_SCHEMA;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        showToast("SQL Supabase copiado!");
+      };
+
+      return (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-black">SQL Oficial & Conexão Supabase</h2>
+              <p className="text-xs text-slate-500">1) Rode o SQL no Supabase → 2) Crie seu usuário em Authentication → 3) Clique em Conectar Supabase.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button onClick={copySQL} className="px-4 py-2 rounded-xl bg-amber-500 text-white font-black text-xs">Copiar SQL Completo</button>
+              <button onClick={onOpenConfig} className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-black text-xs">Configurar URL e Key</button>
+              {mode === "SUPABASE" && (
+                <button onClick={onSeedSupabase} className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-black text-xs">Carregar Dados Iniciais</button>
+              )}
+            </div>
+          </div>
+          <pre className="bg-slate-900 border border-slate-800 rounded-xl p-4 text-[11px] font-mono text-slate-200 overflow-x-auto max-h-[500px]">
+            {SUPABASE_SQL_SCHEMA}
+          </pre>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
