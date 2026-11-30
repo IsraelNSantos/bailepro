@@ -927,18 +927,38 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         showToast(`Fundo de troco (${label}) atualizado para ${formatBRL(val)}!`);
       };
 
-      const handleSwitchDemoUser = (user) => {
-        setCurrentUser(user);
-        if (user.role === "OPERADOR_PORTARIA") setActiveTab("portaria");
-        else if (user.role === "OPERADOR_BAR") setActiveTab("bar");
-        else setActiveTab("dashboard");
-        showToast(`Modo Demo: ${user.name} (${user.roleLabel})`, "info");
+      const handleUpdateTicketPrice = (eventId, newPrice) => {
+        const val = Math.max(0, Number(newPrice) || 0);
+        const targetEvt = events.find(e => e.id === eventId);
+        if (!targetEvt) return;
+        const oldVal = targetEvt.ticketPrice ?? 0;
+
+        setEvents(prev => prev.map(ev => ev.id === eventId ? { ...ev, ticketPrice: val } : ev));
+        dbSync("events", "update", { ticket_price: val }, "id", eventId);
+
+        recordAudit({
+          module: "Portaria",
+          action: "UPDATE",
+          description: `Alterou valor da entrada de ${formatBRL(oldVal)} para ${formatBRL(val)}`,
+          eventId,
+          oldValue: { ticketPrice: oldVal },
+          newValue: { ticketPrice: val }
+        });
+        showToast(`Valor da entrada atualizado para ${formatBRL(val)}!`);
       };
 
       const handleLogoutSupabase = async () => {
         if (supabase) await supabase.auth.signOut();
         setSbSession(null);
         showToast("Sessão encerrada com segurança.", "info");
+      };
+
+      const handleSwitchDemoUser = (user) => {
+        setCurrentUser(user);
+        if (user.role === "OPERADOR_PORTARIA") setActiveTab("portaria");
+        else if (user.role === "OPERADOR_BAR") setActiveTab("bar");
+        else setActiveTab("dashboard");
+        showToast(`Perfil alterado para ${user.name} (${user.roleLabel})`, "info");
       };
 
       const handleSaveSbConfig = (url, anonKey) => {
@@ -1207,6 +1227,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                 setTickets={setTickets}
                 currentUser={currentUser}
                 onUpdateFloat={(val) => handleUpdateInitialFloat(activeEvent.id, "portariaInitialFloat", val)}
+                onUpdateTicketPrice={(val) => handleUpdateTicketPrice(activeEvent.id, val)}
                 dbSync={dbSync}
                 recordAudit={recordAudit}
                 showToast={showToast}
@@ -1976,10 +1997,17 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
     // =========================================================================
     // PORTARIA / BILHETERIA
     // =========================================================================
-    function PortariaView({ activeEvent, tickets, setTickets, currentUser, onUpdateFloat, dbSync, recordAudit, showToast }) {
+    function PortariaView({ activeEvent, tickets, setTickets, currentUser, onUpdateFloat, onUpdateTicketPrice, dbSync, recordAudit, showToast }) {
       const [qty, setQty] = useState(1);
       const [method, setMethod] = useState("PIX");
       const [cashReceived, setCashReceived] = useState("");
+      const [editingPrice, setEditingPrice] = useState(false);
+      const [priceDraft, setPriceDraft] = useState(String(activeEvent.ticketPrice || 0));
+
+      useEffect(() => {
+        setPriceDraft(String(activeEvent.ticketPrice || 0));
+        setEditingPrice(false);
+      }, [activeEvent.id, activeEvent.ticketPrice]);
 
       const eventTickets = useMemo(() => tickets.filter(t => t.eventId === activeEvent.id), [tickets, activeEvent.id]);
 
@@ -2041,10 +2069,44 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                 <div>
                   <span className="text-[11px] font-black uppercase text-emerald-600">Bilheteria Rápida</span>
                   <h2 className="text-xl font-black text-slate-900 dark:text-white">{activeEvent.title}</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">Atrações: <strong>{activeEvent.band}</strong></p>
                 </div>
                 <div className="text-right">
                   <span className="text-[10px] font-bold uppercase text-slate-500 block">Valor Unitário</span>
-                  <span className="text-2xl font-black font-mono text-emerald-600">{formatBRL(activeEvent.ticketPrice)}</span>
+                  {!editingPrice ? (
+                    <div className="flex items-center justify-end gap-2">
+                      <span className="text-2xl font-black font-mono text-emerald-600">{formatBRL(activeEvent.ticketPrice)}</span>
+                      {currentUser.role === "ADMIN" && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingPrice(true)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                        >
+                          Editar
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        onUpdateTicketPrice(parseFloat(priceDraft) || 0);
+                        setEditingPrice(false);
+                      }}
+                      className="flex items-center gap-1.5 mt-1"
+                    >
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        value={priceDraft}
+                        onChange={e => setPriceDraft(e.target.value)}
+                        className="w-24 bg-slate-50 dark:bg-slate-950 border border-emerald-500 rounded-lg px-2 py-1 text-sm font-mono font-black text-right"
+                      />
+                      <button type="submit" className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-black">Salvar</button>
+                      <button type="button" onClick={() => setEditingPrice(false)} className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-xs font-bold">X</button>
+                    </form>
+                  )}
                 </div>
               </div>
 
@@ -3045,17 +3107,27 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       const [uRole, setURole] = useState("OPERADOR_PORTARIA");
       const [creatingUser, setCreatingUser] = useState(false);
 
-      // Estado Nova Diária
+      // Estado Nova Diária / Escala
       const [sName, setSName] = useState("");
       const [sRole, setSRole] = useState("Garçom Pista");
       const [sRate, setSRate] = useState("");
       const [sPix, setSPix] = useState("");
 
-      // Estado Novo Baile
+      // Estado Novo Baile (com 2 Bandas)
       const [eTitle, setETitle] = useState("");
-      const [eBand, setEBand] = useState("");
+      const [eBand1, setEBand1] = useState("");
+      const [eBand2, setEBand2] = useState("");
       const [eDate, setEDate] = useState(getNowISO().slice(0, 10));
       const [ePrice, setEPrice] = useState("30");
+
+      // Estado Edição de Baile Existente
+      const [editingEventId, setEditingEventId] = useState(null);
+      const [editTitle, setEditTitle] = useState("");
+      const [editBand1, setEditBand1] = useState("");
+      const [editBand2, setEditBand2] = useState("");
+      const [editDate, setEditDate] = useState("");
+      const [editPrice, setEditPrice] = useState("");
+      const [confirmDeleteEventId, setConfirmDeleteEventId] = useState(null);
 
       const eventStaff = useMemo(() => staff.filter(s => s.eventId === activeEvent.id), [staff, activeEvent.id]);
 
@@ -3159,18 +3231,19 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
 
       const handleAddEvent = (e) => {
         e.preventDefault();
-        if (!eTitle.trim() || !eBand.trim()) return;
+        if (!eTitle.trim() || !eBand1.trim()) return;
         const dObj = new Date(eDate + "T12:00:00");
         const days = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+        const combinedBands = eBand2.trim() ? `${eBand1.trim()} + ${eBand2.trim()}` : eBand1.trim();
         const created = {
           id: `evt-${Date.now()}`,
           date: eDate,
           dayOfWeek: days[dObj.getDay()] || "Sábado",
           title: eTitle.trim(),
-          band: eBand.trim(),
+          band: combinedBands,
           manager: "",
           whatsapp: "",
-          ticketPrice: parseFloat(ePrice) || 30,
+          ticketPrice: parseFloat(ePrice) || 0,
           hasDinner: false,
           dinnerNote: "Ingresso Único",
           bandFee: 0,
@@ -3182,8 +3255,80 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         };
         setEvents(prev => [...prev, created]);
         dbSync("events", "insert", mappers.eventToDb(created));
-        setETitle(""); setEBand("");
-        showToast("Novo baile agendado!");
+        recordAudit({
+          module: "Agenda",
+          action: "CREATE",
+          description: `Agendou baile: ${created.title} (${combinedBands}) — Entrada ${formatBRL(created.ticketPrice)}`,
+          eventId: created.id,
+          newValue: created
+        });
+        setETitle(""); setEBand1(""); setEBand2("");
+        showToast("Novo baile agendado com sucesso!");
+      };
+
+      const startEditEvent = (ev) => {
+        const parts = String(ev.band || "").split(/\s*\+\s*/);
+        setEditingEventId(ev.id);
+        setConfirmDeleteEventId(null);
+        setEditTitle(ev.title || "");
+        setEditBand1(parts[0] || "");
+        setEditBand2(parts.slice(1).join(" + ") || "");
+        setEditDate(ev.date || getNowISO().slice(0, 10));
+        setEditPrice(String(ev.ticketPrice ?? 0));
+      };
+
+      const handleSaveEditEvent = (e, ev) => {
+        e.preventDefault();
+        if (!editTitle.trim() || !editBand1.trim()) return;
+        const dObj = new Date(editDate + "T12:00:00");
+        const days = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+        const dayOfWeek = days[dObj.getDay()] || ev.dayOfWeek;
+        const combinedBands = editBand2.trim() ? `${editBand1.trim()} + ${editBand2.trim()}` : editBand1.trim();
+        const nextPrice = Math.max(0, parseFloat(editPrice) || 0);
+
+        const updated = {
+          ...ev,
+          title: editTitle.trim(),
+          band: combinedBands,
+          date: editDate,
+          dayOfWeek,
+          ticketPrice: nextPrice
+        };
+
+        setEvents(prev => prev.map(item => item.id === ev.id ? updated : item));
+        dbSync("events", "update", {
+          title: updated.title,
+          band: updated.band,
+          date: updated.date,
+          day_of_week: updated.dayOfWeek,
+          ticket_price: updated.ticketPrice
+        }, "id", ev.id);
+
+        recordAudit({
+          module: "Agenda",
+          action: "UPDATE",
+          description: `Editou baile ${updated.title}: Bandas "${updated.band}", Data ${updated.date}, Entrada ${formatBRL(updated.ticketPrice)}`,
+          eventId: ev.id,
+          oldValue: { title: ev.title, band: ev.band, date: ev.date, ticketPrice: ev.ticketPrice },
+          newValue: { title: updated.title, band: updated.band, date: updated.date, ticketPrice: updated.ticketPrice }
+        });
+
+        setEditingEventId(null);
+        showToast("Baile atualizado com sucesso!");
+      };
+
+      const handleDeleteEvent = (ev) => {
+        setEvents(prev => prev.filter(item => item.id !== ev.id));
+        dbSync("events", "delete", null, "id", ev.id);
+        recordAudit({
+          module: "Agenda",
+          action: "DELETE",
+          description: `Excluiu baile da agenda: ${ev.title} (${ev.band})`,
+          eventId: ev.id,
+          oldValue: ev
+        });
+        setConfirmDeleteEventId(null);
+        showToast("Baile removido da agenda.", "info");
       };
 
       return (
@@ -3287,22 +3432,93 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
 
           {/* 3. AGENDA DE BAILES */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
-            <h2 className="text-lg font-black">Agenda de Próximos Bailes</h2>
-            <form onSubmit={handleAddEvent} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div>
+              <h2 className="text-lg font-black">Agenda de Próximos Bailes (2 Bandas por Noite)</h2>
+              <p className="text-xs text-slate-500">Cadastre as duas bandas da noite e clique em <strong>Editar</strong> em qualquer baile abaixo para alterar bandas, data ou valor da entrada.</p>
+            </div>
+            <form onSubmit={handleAddEvent} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
               <input type="text" required placeholder="Título do Baile..." value={eTitle} onChange={e => setETitle(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs" />
-              <input type="text" required placeholder="Nome da Banda..." value={eBand} onChange={e => setEBand(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs" />
+              <input type="text" required placeholder="1ª Banda..." value={eBand1} onChange={e => setEBand1(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs" />
+              <input type="text" placeholder="2ª Banda..." value={eBand2} onChange={e => setEBand2(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs" />
               <input type="date" required value={eDate} onChange={e => setEDate(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs" />
-              <input type="number" step="1" required placeholder="Ingresso R$" value={ePrice} onChange={e => setEPrice(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold" />
+              <input type="number" step="1" min="0" required placeholder="Entrada R$" value={ePrice} onChange={e => setEPrice(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold" />
               <button type="submit" className="py-2 px-4 rounded-xl bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-black text-xs">+ Agendar Baile</button>
             </form>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {events.map(ev => (
-                <div key={ev.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-xs">
-                  <div className="font-black text-amber-600">{ev.dayOfWeek} • {ev.date.split("-").reverse().join("/")}</div>
-                  <div className="font-black text-sm mt-0.5">{ev.title}</div>
-                  <div className="text-slate-500 mt-1">Banda: {ev.band} • Ingresso: {formatBRL(ev.ticketPrice)}</div>
-                </div>
-              ))}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {events.map(ev => {
+                const isEditing = editingEventId === ev.id;
+                const bandList = String(ev.band || "").split(/\s*\+\s*/).filter(Boolean);
+                return (
+                  <div key={ev.id} className={`bg-slate-50 dark:bg-slate-950 border rounded-xl p-3.5 text-xs space-y-2.5 ${
+                    isEditing ? "border-amber-500 ring-2 ring-amber-500/20" : "border-slate-200 dark:border-slate-800"
+                  }`}>
+                    {!isEditing ? (
+                      <>
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-black text-amber-600">{ev.dayOfWeek} • {ev.date.split("-").reverse().join("/")}</div>
+                            <div className="font-black text-sm text-slate-900 dark:text-white mt-0.5">{ev.title}</div>
+                          </div>
+                          <span className="px-2 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-mono font-black shrink-0">
+                            {formatBRL(ev.ticketPrice)}
+                          </span>
+                        </div>
+                        <div className="space-y-1 text-slate-600 dark:text-slate-300">
+                          {bandList.map((b, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-black">
+                                Banda {idx + 1}
+                              </span>
+                              <span className="font-bold">{b}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => startEditEvent(ev)}
+                            className="flex-1 py-1.5 px-3 rounded-lg bg-amber-100 dark:bg-amber-500/20 hover:bg-amber-200 text-amber-900 dark:text-amber-300 font-black text-[11px]"
+                          >
+                            ✏️ Editar Bandas / Entrada
+                          </button>
+                          {confirmDeleteEventId === ev.id ? (
+                            <div className="flex items-center gap-1">
+                              <button type="button" onClick={() => handleDeleteEvent(ev)} className="px-2 py-1.5 rounded-lg bg-red-600 text-white font-black text-[10px]">Confirmar</button>
+                              <button type="button" onClick={() => setConfirmDeleteEventId(null)} className="px-2 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold text-[10px]">Não</button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteEventId(ev.id)}
+                              title="Excluir baile"
+                              className="p-1.5 rounded-lg bg-red-100 dark:bg-red-500/20 text-red-600 dark:text-red-400"
+                            >
+                              <Icon name="trash-2" size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <form onSubmit={(e) => handleSaveEditEvent(e, ev)} className="space-y-2">
+                        <div className="font-black text-amber-600 text-[11px] uppercase">Editando Baile</div>
+                        <input type="text" required placeholder="Título do Baile" value={editTitle} onChange={e => setEditTitle(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-bold" />
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input type="text" required placeholder="1ª Banda" value={editBand1} onChange={e => setEditBand1(e.target.value)} className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs" />
+                          <input type="text" placeholder="2ª Banda" value={editBand2} onChange={e => setEditBand2(e.target.value)} className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs" />
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input type="date" required value={editDate} onChange={e => setEditDate(e.target.value)} className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs" />
+                          <input type="number" step="1" min="0" required placeholder="Entrada R$" value={editPrice} onChange={e => setEditPrice(e.target.value)} className="bg-white dark:bg-slate-900 border border-emerald-500 rounded-lg px-2.5 py-1.5 text-xs font-mono font-black" />
+                        </div>
+                        <div className="flex gap-1.5 pt-1">
+                          <button type="submit" className="flex-1 py-1.5 rounded-lg bg-emerald-600 text-white font-black text-xs">Salvar Alterações</button>
+                          <button type="button" onClick={() => setEditingEventId(null)} className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold text-xs">Cancelar</button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
