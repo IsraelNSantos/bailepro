@@ -2009,6 +2009,11 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         setEditingPrice(false);
       }, [activeEvent.id, activeEvent.ticketPrice]);
 
+      const handleSavePrice = async () => {
+        await onUpdateTicketPrice(priceDraft);
+        setEditingPrice(false);
+      };
+
       const eventTickets = useMemo(() => tickets.filter(t => t.eventId === activeEvent.id), [tickets, activeEvent.id]);
 
       const stats = useMemo(() => {
