@@ -1800,6 +1800,303 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
 
       return (
         <div className="space-y-5">
+          {/* CABEÇALHO DO PAINEL */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="text-[11px] font-black uppercase text-amber-600">
+                {isMonthView ? "Consolidado de Todos os Bailes" : `${activeEvent.dayOfWeek} • ${activeEvent.date.split("-").reverse().join("/")}`}
+              </span>
+              <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                {isMonthView ? "Visão Consolidada do Mês" : activeEvent.title}
+              </h1>
+              {!isMonthView && (
+                <p className="text-xs text-slate-500 mt-0.5">Atrações: <strong>{activeEvent.band}</strong></p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!isMonthView && (
+                <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={prorateFixed}
+                    onChange={e => setProrateFixed(e.target.checked)}
+                    className="rounded accent-amber-500"
+                  />
+                  <span>Ratear Despesas Fixas ({events.length}x)</span>
+                </label>
+              )}
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-black text-xs flex items-center gap-1.5"
+              >
+                <Icon name="download" size={14} /> Exportar CSV
+              </button>
+            </div>
+          </div>
+
+          {lowStockItems.length > 0 && (
+            <div className="bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-500/40 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-red-800 dark:text-red-300">
+                <Icon name="alert-triangle" size={16} />
+                <span>{lowStockItems.length} item(ns) abaixo do estoque mínimo!</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("estoque")}
+                className="px-3 py-1.5 rounded-xl bg-red-600 text-white font-black text-xs"
+              >
+                Ver Estoque Crítico
+              </button>
+            </div>
+          )}
+
+          {/* CARDS PRINCIPAIS DE RESULTADO */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+              <span className="text-[11px] font-bold uppercase text-slate-500">Portaria ({metrics.paidCount} pag. / {metrics.courtesyCount} cort.)</span>
+              <div className="text-2xl font-black font-mono text-emerald-600 mt-1">{formatBRL(metrics.portariaRev)}</div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+              <span className="text-[11px] font-bold uppercase text-slate-500">Faturamento Bar (PDV)</span>
+              <div className="text-2xl font-black font-mono text-amber-600 mt-1">{formatBRL(metrics.barRev)}</div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+              <span className="text-[11px] font-bold uppercase text-slate-500">Saídas + Diárias + Rateio Fixo</span>
+              <div className="text-2xl font-black font-mono text-rose-600 mt-1">
+                {formatBRL(metrics.varCost + metrics.staffCost + metrics.fixedShare)}
+              </div>
+            </div>
+            <div className={`rounded-2xl p-4 shadow-sm border-2 ${
+              metrics.netProfit >= 0
+                ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400"
+                : "bg-red-50 dark:bg-red-950/40 border-red-400"
+            }`}>
+              <span className="text-[11px] font-black uppercase text-slate-600 dark:text-slate-300">Lucro Líquido Real</span>
+              <div className={`text-2xl font-black font-mono mt-1 ${metrics.netProfit >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-red-600"}`}>
+                {formatBRL(metrics.netProfit)}
+              </div>
+            </div>
+          </div>
+
+          {/* RESUMO POR MEIO DE PAGAMENTO E GAVETAS */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+              <span className="text-[10px] font-black uppercase text-sky-600">Total Recebido em PIX</span>
+              <div className="text-xl font-black font-mono mt-1">{formatBRL(metrics.pixTotal)}</div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+              <span className="text-[10px] font-black uppercase text-indigo-600">Total Recebido em CARTÃO</span>
+              <div className="text-xl font-black font-mono mt-1">{formatBRL(metrics.cardTotal)}</div>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
+              <span className="text-[10px] font-black uppercase text-emerald-600">
+                Dinheiro Vendas {!isMonthView && `(+ ${formatBRL(metrics.portariaFloat + metrics.barFloat)} Troco)`}
+              </span>
+              <div className="text-xl font-black font-mono mt-1">
+                {formatBRL(metrics.portariaCash + metrics.barCash + metrics.portariaFloat + metrics.barFloat)}
+              </div>
+            </div>
+          </div>
+
+          {/* SAÍDAS / PAGAMENTOS DO BAILE */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
+            <div>
+              <h2 className="text-base font-black">Saídas & Pagamentos do Baile (Cachê, Segurança, Gelo, etc.)</h2>
+              <p className="text-xs text-slate-500">Descontados automaticamente do lucro {isMonthView ? "do mês" : `de ${activeEvent.title}`}.</p>
+            </div>
+
+            <form onSubmit={handleQuickExpense} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <select value={expCat} onChange={e => setExpCat(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs">
+                <option>Cachê Banda / Músicos</option>
+                <option>Segurança / Portaria</option>
+                <option>Insumos Janta / Cozinha</option>
+                <option>Gelo / Bebida Extra</option>
+                <option>Outros Custos do Baile</option>
+              </select>
+              <input
+                type="text"
+                required
+                placeholder="Descrição (ex: Saldo Banda 1)"
+                value={expDesc}
+                onChange={e => setExpDesc(e.target.value)}
+                className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+              />
+              <input
+                type="number"
+                step="0.01"
+                required
+                placeholder="Valor R$"
+                value={expAmount}
+                onChange={e => setExpAmount(e.target.value)}
+                className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold"
+              />
+              <select value={expMethod} onChange={e => setExpMethod(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold">
+                <option value="PIX">PIX</option>
+                <option value="DINHEIRO">DINHEIRO (Gaveta)</option>
+                <option value="CARTAO">CARTÃO</option>
+              </select>
+              <button type="submit" className="py-2 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs">
+                + Lançar Saída
+              </button>
+            </form>
+
+            {filteredVarExpensesList.length > 0 && (
+              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                {filteredVarExpensesList.map(exp => (
+                  <div key={exp.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-black text-slate-900 dark:text-white">{exp.description}</span>
+                      <span className="text-slate-500 ml-2">• {exp.category} ({exp.method})</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-black text-rose-600">-{formatBRL(exp.amount)}</span>
+                      <button type="button" onClick={() => handleDeleteExpense(exp)} className="p-1.5 rounded-lg bg-red-100 text-red-600">
+                        <Icon name="trash-2" size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // PORTARIA / BILHETERIA
+    // =========================================================================
+    function PortariaView({
+      activeEvent, hasEvents = true, setActiveTab, tickets, setTickets, currentUser,
+      onUpdateFloat, onUpdateTicketPrice, dbSync, recordAudit, showToast
+    }) {
+      const [qty, setQty] = useState(1);
+      const [method, setMethod] = useState("PIX");
+      const [cashReceived, setCashReceived] = useState("");
+      const [editingPrice, setEditingPrice] = useState(false);
+      const [priceDraft, setPriceDraft] = useState(String(activeEvent.ticketPrice || 0));
+      const [confirmDeleteTicketId, setConfirmDeleteTicketId] = useState(null);
+
+      useEffect(() => {
+        setPriceDraft(String(activeEvent.ticketPrice || 0));
+        setEditingPrice(false);
+      }, [activeEvent.id, activeEvent.ticketPrice]);
+
+      const handleSavePrice = async () => {
+        if (!onUpdateTicketPrice) return;
+        const ok = await onUpdateTicketPrice(priceDraft);
+        if (ok) setEditingPrice(false);
+      };
+
+      const eventTickets = useMemo(() => tickets.filter(t => t.eventId === activeEvent.id), [tickets, activeEvent.id]);
+
+      const stats = useMemo(() => {
+        const paid = eventTickets.filter(t => !t.isCourtesy).reduce((a, t) => a + Number(t.qty), 0);
+        const courtesy = eventTickets.filter(t => t.isCourtesy).reduce((a, t) => a + Number(t.qty), 0);
+        const cashSales = eventTickets.filter(t => t.method === "DINHEIRO").reduce((a, t) => a + Number(t.total), 0);
+        const digitalSales = eventTickets.filter(t => t.method === "PIX" || t.method === "CARTAO").reduce((a, t) => a + Number(t.total), 0);
+        const wristbandsLeft = Math.max(0, (activeEvent.initialWristbands || 500) - (paid + courtesy));
+        return { paid, courtesy, cashSales, digitalSales, wristbandsLeft };
+      }, [eventTickets, activeEvent.initialWristbands]);
+
+      const isCourtesy = method === "CORTESIA";
+      const unitPrice = isCourtesy ? 0 : (activeEvent.ticketPrice || 0);
+      const totalValue = qty * unitPrice;
+      const changeDue = method === "DINHEIRO" && Number(cashReceived) > totalValue ? Number(cashReceived) - totalValue : 0;
+
+      const handleRegisterTicket = () => {
+        if (!hasEvents) {
+          showToast("Cadastre um baile na Agenda antes de registrar ingressos.", "error");
+          return;
+        }
+        const entry = {
+          id: `tkt-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          eventId: activeEvent.id,
+          qty,
+          unitPrice,
+          total: totalValue,
+          method,
+          isCourtesy,
+          operator: currentUser.name,
+          createdAt: getNowISO()
+        };
+        setTickets(prev => [entry, ...prev]);
+        dbSync("tickets", "insert", mappers.ticketToDb(entry));
+        recordAudit({
+          module: "Portaria",
+          action: "CREATE",
+          description: `Registrou ${qty}x ${isCourtesy ? "Cortesia" : "Ingresso"} (${formatBRL(totalValue)}) via ${method}`,
+          eventId: activeEvent.id,
+          newValue: entry
+        });
+        setQty(1);
+        setCashReceived("");
+        showToast(`${qty}x ${isCourtesy ? "Cortesia" : "Ingresso"} registrado (${method})!`);
+      };
+
+      const handleUpdateTicketMethod = async (ticket, nextMethod) => {
+        if (ticket.method === nextMethod) return;
+        const nextIsCourtesy = nextMethod === "CORTESIA";
+        const fallbackUnitPrice = Number(activeEvent.ticketPrice) || 0;
+        const nextUnitPrice = nextIsCourtesy ? 0 : (Number(ticket.unitPrice) > 0 ? Number(ticket.unitPrice) : fallbackUnitPrice);
+        const nextTotal = Number((ticket.qty * nextUnitPrice).toFixed(2));
+
+        const updated = {
+          ...ticket,
+          method: nextMethod,
+          isCourtesy: nextIsCourtesy,
+          unitPrice: nextUnitPrice,
+          total: nextTotal
+        };
+
+        setTickets(prev => prev.map(t => t.id === ticket.id ? updated : t));
+        const res = await dbSync("tickets", "update", {
+          method: nextMethod,
+          is_courtesy: nextIsCourtesy,
+          unit_price: nextUnitPrice,
+          total: nextTotal
+        }, "id", ticket.id);
+
+        if (res?.error) {
+          setTickets(prev => prev.map(t => t.id === ticket.id ? ticket : t));
+          showToast(`Erro ao alterar pagamento: ${res.error.message}`, "error");
+          return;
+        }
+
+        recordAudit({
+          module: "Portaria",
+          action: "UPDATE",
+          description: `Alterou pagamento de ${ticket.qty}x ingresso (${ticket.id}) de ${ticket.method} (${formatBRL(ticket.total)}) para ${nextMethod} (${formatBRL(nextTotal)})`,
+          eventId: activeEvent.id,
+          oldValue: { method: ticket.method, total: ticket.total },
+          newValue: { method: nextMethod, total: nextTotal }
+        });
+        showToast(`Pagamento alterado para ${nextMethod} (${formatBRL(nextTotal)})!`);
+      };
+
+      const handleDeleteTicket = async (ticket) => {
+        setTickets(prev => prev.filter(t => t.id !== ticket.id));
+        setConfirmDeleteTicketId(null);
+        const res = await dbSync("tickets", "delete", null, "id", ticket.id);
+        if (res?.error) {
+          setTickets(prev => [ticket, ...prev]);
+          showToast(`Erro ao excluir entrada: ${res.error.message}`, "error");
+          return;
+        }
+        recordAudit({
+          module: "Portaria",
+          action: "DELETE",
+          description: `Excluiu entrada da portaria: ${ticket.qty}x ${ticket.isCourtesy ? "Cortesia" : "Ingresso"} (${formatBRL(ticket.total)} • ${ticket.method})`,
+          eventId: activeEvent.id,
+          oldValue: ticket
+        });
+        showToast("Lançamento excluído da portaria!", "info");
+      };
+
+      return (
+        <div className="space-y-5">
           {!hasEvents && (
             <div className="bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-xs text-amber-900 dark:text-amber-200">
