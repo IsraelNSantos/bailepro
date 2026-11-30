@@ -866,6 +866,7 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
       const navTabs = currentUser.role === "ADMIN"
         ? [
             { id: "dashboard", label: "Painel Geral", icon: "layout-grid" },
+            { id: "relatorios", label: "Relatórios & BI", icon: "bar-chart-3" },
             { id: "portaria", label: "Portaria", icon: "ticket" },
             { id: "bar", label: "Bar PDV", icon: "beer" },
             { id: "estoque", label: "Estoque", icon: "package" },
@@ -1040,6 +1041,21 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
                 setActiveTab={setActiveTab}
                 dbSync={dbSync}
                 recordAudit={recordAudit}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === "relatorios" && currentUser.role === "ADMIN" && (
+              <RelatoriosGerenciaisView
+                events={events}
+                activeEvent={activeEvent}
+                tickets={tickets}
+                barSales={barSales}
+                barProducts={barProducts}
+                inventory={inventory}
+                varExpenses={varExpenses}
+                fixedExpenses={fixedExpenses}
+                staff={staff}
                 showToast={showToast}
               />
             )}
@@ -4113,6 +4129,644 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
               </div>
             ))}
           </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // RELATÓRIOS GERENCIAIS & BI (BEBIDAS, PÚBLICO, ESTOQUE E DRE)
+    // =========================================================================
+    function RelatoriosGerenciaisView({
+      events, activeEvent, tickets, barSales, barProducts,
+      inventory, varExpenses, fixedExpenses, staff, showToast
+    }) {
+      const [period, setPeriod] = useState("MONTH"); // DAY | WEEK | MONTH | ALL
+      const [subTab, setSubTab] = useState("bebidas"); // bebidas | publico | estoque | dre
+
+      const refDateStr = useMemo(() => {
+        if (activeEvent && activeEvent.id !== "evt-empty" && activeEvent.date) return activeEvent.date;
+        return getNowISO().slice(0, 10);
+      }, [activeEvent]);
+
+      const { filteredEvents, periodLabel } = useMemo(() => {
+        if (period === "DAY") {
+          const evs = events.filter(e => e.date === refDateStr);
+          return {
+            filteredEvents: evs.length > 0 ? evs : (activeEvent && activeEvent.id !== "evt-empty" ? [activeEvent] : []),
+            periodLabel: `Dia / Baile (${refDateStr.split("-").reverse().join("/")})`
+          };
+        }
+        if (period === "WEEK") {
+          const refTime = new Date(`${refDateStr}T12:00:00`).getTime();
+          const minTime = refTime - 6 * 86400000;
+          const maxTime = refTime + 86400000;
+          const evs = events.filter(e => {
+            const t = new Date(`${e.date}T12:00:00`).getTime();
+            return t >= minTime && t <= maxTime;
+          });
+          return { filteredEvents: evs, periodLabel: `Semana de ${refDateStr.split("-").reverse().join("/")}` };
+        }
+        if (period === "MONTH") {
+          const ym = refDateStr.slice(0, 7);
+          const evs = events.filter(e => String(e.date || "").startsWith(ym));
+          const [y, m] = ym.split("-");
+          return { filteredEvents: evs, periodLabel: `Mês ${m}/${y}` };
+        }
+        return { filteredEvents: events, periodLabel: "Todo o Histórico" };
+      }, [events, period, refDateStr, activeEvent]);
+
+      const analytics = useMemo(() => {
+        const eventIds = new Set(filteredEvents.map(e => e.id));
+        const evById = Object.fromEntries(events.map(e => [e.id, e]));
+
+        const matchRecord = (recEventId, recCreatedAt) => {
+          if (period === "ALL") return true;
+          if (recEventId && eventIds.has(recEventId)) return true;
+          const d = String(recCreatedAt || "").slice(0, 10);
+          if (!d) return false;
+          if (period === "DAY") return d === refDateStr;
+          if (period === "WEEK") {
+            const refTime = new Date(`${refDateStr}T12:00:00`).getTime();
+            const t = new Date(`${d}T12:00:00`).getTime();
+            return t >= refTime - 6 * 86400000 && t <= refTime + 86400000;
+          }
+          if (period === "MONTH") return d.startsWith(refDateStr.slice(0, 7));
+          return false;
+        };
+
+        const fTickets = tickets.filter(t => matchRecord(t.eventId, t.createdAt));
+        const fSales = barSales.filter(s => s.status !== "REFUNDED" && matchRecord(s.eventId, s.createdAt));
+        const fVar = varExpenses.filter(v => matchRecord(v.eventId, v.date));
+        const fStaff = staff.filter(s => period === "ALL" || eventIds.has(s.eventId));
+
+        // 1. RANKING DE BEBIDAS / PRODUTOS VENDIDOS
+        const prodStats = {};
+        barProducts.forEach(p => {
+          prodStats[p.name] = {
+            id: p.id,
+            name: p.name,
+            category: p.category || "Bar",
+            price: Number(p.price) || 0,
+            qty: 0,
+            rev: 0
+          };
+        });
+        fSales.forEach(s => {
+          (s.items || []).forEach(it => {
+            if (!prodStats[it.name]) {
+              prodStats[it.name] = {
+                id: it.productId || it.name,
+                name: it.name,
+                category: "Bar",
+                price: Number(it.price) || 0,
+                qty: 0,
+                rev: 0
+              };
+            }
+            prodStats[it.name].qty += Number(it.qty || 0);
+            prodStats[it.name].rev += Number(it.price || 0) * Number(it.qty || 0);
+          });
+        });
+        const drinksRanking = Object.values(prodStats).sort((a, b) => b.qty - a.qty || b.rev - a.rev);
+        const totalUnitsSold = drinksRanking.reduce((a, d) => a + d.qty, 0);
+        const totalDrinksRev = drinksRanking.reduce((a, d) => a + d.rev, 0);
+        const slowMovers = drinksRanking.filter(d => d.qty === 0 || (totalUnitsSold > 10 && d.qty / totalUnitsSold < 0.04));
+
+        // 2. RANKING DE BAILES, DIAS DA SEMANA E BANDAS
+        const eventStats = filteredEvents.map(ev => {
+          const evTkts = fTickets.filter(t => t.eventId === ev.id);
+          const evB = fSales.filter(s => s.eventId === ev.id);
+          const evV = fVar.filter(v => v.eventId === ev.id);
+          const evS = fStaff.filter(s => s.eventId === ev.id);
+
+          const paid = evTkts.filter(t => !t.isCourtesy).reduce((a, t) => a + Number(t.qty || 0), 0);
+          const courtesy = evTkts.filter(t => t.isCourtesy).reduce((a, t) => a + Number(t.qty || 0), 0);
+          const portRev = evTkts.reduce((a, t) => a + Number(t.total || 0), 0);
+          const barRev = evB.reduce((a, s) => a + Number(s.total || 0), 0);
+          const grossRev = portRev + barRev;
+          const costs = evV.reduce((a, v) => a + Number(v.amount || 0), 0) + evS.reduce((a, s) => a + Number(s.dailyRate || 0), 0);
+          const barPerPerson = (paid + courtesy) > 0 ? barRev / (paid + courtesy) : 0;
+          const occupancyPct = Math.min(100, Math.round(((paid + courtesy) / Math.max(1, ev.initialWristbands || 500)) * 100));
+
+          return {
+            ...ev,
+            paid,
+            courtesy,
+            totalPeople: paid + courtesy,
+            portRev,
+            barRev,
+            grossRev,
+            costs,
+            opProfit: grossRev - costs,
+            barPerPerson,
+            occupancyPct
+          };
+        }).sort((a, b) => b.totalPeople - a.totalPeople || b.grossRev - a.grossRev);
+
+        const weekdayMap = {};
+        eventStats.forEach(ev => {
+          const day = ev.dayOfWeek || "Sábado";
+          if (!weekdayMap[day]) weekdayMap[day] = { day, count: 0, people: 0, rev: 0, barPerPersonSum: 0 };
+          weekdayMap[day].count += 1;
+          weekdayMap[day].people += ev.totalPeople;
+          weekdayMap[day].rev += ev.grossRev;
+          weekdayMap[day].barPerPersonSum += ev.barPerPerson;
+        });
+        const weekdayRanking = Object.values(weekdayMap)
+          .map(w => ({
+            ...w,
+            avgPeople: Math.round(w.people / Math.max(1, w.count)),
+            avgRev: w.rev / Math.max(1, w.count),
+            avgBarSpend: w.barPerPersonSum / Math.max(1, w.count)
+          }))
+          .sort((a, b) => b.avgPeople - a.avgPeople);
+
+        // 3. RELATÓRIO DE ESTOQUE & GIRO NO PERÍODO
+        const consumedByInvId = {};
+        fSales.forEach(s => {
+          (s.items || []).forEach(it => {
+            const prod = barProducts.find(p => p.id === it.productId || p.name === it.name);
+            if (!prod || !prod.recipe) return;
+            prod.recipe.forEach(r => {
+              consumedByInvId[r.inventoryId] = (consumedByInvId[r.inventoryId] || 0) + (Number(r.qty || 1) * Number(it.qty || 0));
+            });
+          });
+        });
+
+        const inventoryReport = inventory.map(inv => {
+          const consumed = consumedByInvId[inv.id] || 0;
+          const avgPerBaile = filteredEvents.length > 0 ? consumed / filteredEvents.length : consumed;
+          const bailesAutonomy = avgPerBaile > 0 ? (inv.stock / avgPerBaile).toFixed(1) : "∞";
+          const isLow = inv.stock <= inv.minStock;
+          const suggestedOrderUnits = isLow ? Math.max(inv.packSize || 1, (inv.minStock * 2) - inv.stock) : 0;
+          const suggestedPacks = inv.packSize > 1 ? Math.ceil(suggestedOrderUnits / inv.packSize) : suggestedOrderUnits;
+          return {
+            ...inv,
+            consumed,
+            avgPerBaile,
+            bailesAutonomy,
+            isLow,
+            suggestedPacks
+          };
+        }).sort((a, b) => b.consumed - a.consumed || a.stock - b.stock);
+
+        // 4. DRE GERENCIAL CONSOLIDADO
+        const portariaTotal = fTickets.reduce((a, t) => a + Number(t.total || 0), 0);
+        const barTotal = fSales.reduce((a, s) => a + Number(s.total || 0), 0);
+        const grossTotal = portariaTotal + barTotal;
+        const varTotal = fVar.reduce((a, v) => a + Number(v.amount || 0), 0);
+        const staffTotal = fStaff.reduce((a, s) => a + Number(s.dailyRate || 0), 0);
+        const fixedMonthly = fixedExpenses.reduce((a, f) => a + Number(f.amount || 0), 0);
+        const fixedApplicable = period === "ALL" || period === "MONTH"
+          ? fixedMonthly
+          : (fixedMonthly / Math.max(1, events.length)) * Math.max(1, filteredEvents.length);
+        const totalExpenses = varTotal + staffTotal + fixedApplicable;
+        const netResult = grossTotal - totalExpenses;
+        const marginPct = grossTotal > 0 ? (netResult / grossTotal) * 100 : 0;
+
+        const paidTicketsCount = fTickets.filter(t => !t.isCourtesy).reduce((a, t) => a + Number(t.qty || 0), 0);
+        const courtesyTicketsCount = fTickets.filter(t => t.isCourtesy).reduce((a, t) => a + Number(t.qty || 0), 0);
+
+        return {
+          drinksRanking, totalUnitsSold, totalDrinksRev, slowMovers,
+          eventStats, weekdayRanking,
+          inventoryReport,
+          portariaTotal, barTotal, grossTotal, varTotal, staffTotal, fixedApplicable, totalExpenses, netResult, marginPct,
+          paidTicketsCount, courtesyTicketsCount
+        };
+      }, [filteredEvents, events, tickets, barSales, barProducts, inventory, varExpenses, fixedExpenses, staff, period, refDateStr]);
+
+      const handleExportFullReportCSV = () => {
+        const lines = [
+          ["RELATORIO GERENCIAL BAILEPRO", periodLabel],
+          [],
+          ["1. RESUMO FINANCEIRO (DRE)", "Valor (R$)"],
+          ["Receita Portaria", analytics.portariaTotal.toFixed(2)],
+          ["Receita Bar PDV", analytics.barTotal.toFixed(2)],
+          ["Faturamento Bruto Total", analytics.grossTotal.toFixed(2)],
+          ["Despesas Variaveis / Cachês", (-analytics.varTotal).toFixed(2)],
+          ["Equipe & Diarias", (-analytics.staffTotal).toFixed(2)],
+          ["Rateio Despesas Fixas", (-analytics.fixedApplicable).toFixed(2)],
+          ["Lucro Liquido Gerencial", analytics.netResult.toFixed(2)],
+          [],
+          ["2. BEBIDAS VENDIDAS NO PERIODO", "Categoria", "Qtd Vendida", "Faturamento (R$)"],
+          ...analytics.drinksRanking.map(d => [d.name, d.category, d.qty, d.rev.toFixed(2)]),
+          [],
+          ["3. PUBLICO POR BAILE", "Data", "Dia", "Bandas", "Pagantes", "Cortesias", "Faturamento (R$)"],
+          ...analytics.eventStats.map(e => [e.title, e.date, e.dayOfWeek, e.band, e.paid, e.courtesy, e.grossRev.toFixed(2)]),
+          [],
+          ["4. POSICAO DE ESTOQUE", "Saldo Atual", "Minimo", "Saida no Periodo", "Sugestao Compra"],
+          ...analytics.inventoryReport.map(i => [i.name, i.stock, i.minStock, i.consumed, i.isLow ? `${i.suggestedPacks} ${i.packLabel}` : "OK"])
+        ];
+        const csv = lines.map(r => r.join(";")).join("\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `relatorio-gerencial-bailepro-${period.toLowerCase()}-${refDateStr}.csv`;
+        a.click();
+        showToast("Relatório Gerencial CSV exportado!");
+      };
+
+      const topDrinkMaxQty = Math.max(1, ...(analytics.drinksRanking.map(d => d.qty)));
+      const topEventMaxPeople = Math.max(1, ...(analytics.eventStats.map(e => e.totalPeople)));
+
+      return (
+        <div className="space-y-5">
+          {/* CABEÇALHO + FILTROS DE PERÍODO (DIA / SEMANA / MÊS / GERAL) */}
+          <div className="bg-white dark:bg-[#0D131F] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <span className="text-[11px] font-black uppercase text-cyan-500">Inteligência & Tomada de Decisão</span>
+                <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                  Relatórios Gerenciais & BI ({periodLabel})
+                </h1>
+                <p className="text-xs text-slate-500">
+                  Analise o giro das bebidas, compare o movimento por dia/banda, acompanhe o estoque e feche o resultado gerencial.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 no-print">
+                <div className="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  {[
+                    { id: "DAY", label: "Dia / Baile" },
+                    { id: "WEEK", label: "Semana" },
+                    { id: "MONTH", label: "Mês" },
+                    { id: "ALL", label: "Geral" }
+                  ].map(p => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setPeriod(p.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
+                        period === p.id
+                          ? "bg-cyan-500 text-slate-950 shadow-sm"
+                          : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-black flex items-center gap-1.5"
+                >
+                  <Icon name="printer" size={14} /> Imprimir / PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportFullReportCSV}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-sm"
+                >
+                  <Icon name="download" size={14} /> Exportar CSV
+                </button>
+              </div>
+            </div>
+
+            {/* SUB-ABAS DOS 4 RELATÓRIOS */}
+            <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 no-print">
+              {[
+                { id: "bebidas", label: "🍺 Bebidas Vendidas (Giro & Pedidos)", count: `${analytics.totalUnitsSold} un` },
+                { id: "publico", label: "👥 Bailes & Dias Mais Movimentados", count: `${analytics.paidTicketsCount + analytics.courtesyTicketsCount} pess.` },
+                { id: "estoque", label: "📦 Relatório de Estoque & Autonomia", count: `${inventory.filter(i => i.stock <= i.minStock).length} críticos` },
+                { id: "dre", label: "📊 DRE & Fechamento Gerencial", count: formatBRL(analytics.netResult) }
+              ].map(t => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSubTab(t.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-black border transition flex items-center gap-2 ${
+                    subTab === t.id
+                      ? "bg-purple-500/15 border-purple-400 text-purple-800 dark:text-purple-300 shadow-sm"
+                      : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400"
+                  }`}
+                >
+                  <span>{t.label}</span>
+                  <span className="px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 font-mono text-[10px]">{t.count}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* =============================================================== */}
+          {/* RELATÓRIO 1: QUANTIDADE DE BEBIDAS VENDIDAS (DIA/SEMANA/MÊS)    */}
+          {/* =============================================================== */}
+          {subTab === "bebidas" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+                  <span className="text-[10px] font-black uppercase text-slate-400 block">Total de Bebidas / Itens Vendidos</span>
+                  <span className="text-2xl font-black font-mono text-cyan-500 mt-1 block">{analytics.totalUnitsSold} unidades</span>
+                  <span className="text-[11px] text-slate-500">Período: {periodLabel}</span>
+                </div>
+                <div className="bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+                  <span className="text-[10px] font-black uppercase text-slate-400 block">Bebida Campeã de Saída</span>
+                  <span className="text-lg font-black text-emerald-500 mt-1 block truncate">
+                    {analytics.drinksRanking[0]?.qty > 0 ? analytics.drinksRanking[0].name : "Sem vendas no período"}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    {analytics.drinksRanking[0]?.qty > 0 ? `${analytics.drinksRanking[0].qty} un vendidas (${formatBRL(analytics.drinksRanking[0].rev)})` : "Lance vendas no Bar PDV"}
+                  </span>
+                </div>
+                <div className="bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+                  <span className="text-[10px] font-black uppercase text-slate-400 block">Faturamento do Bar no Período</span>
+                  <span className="text-2xl font-black font-mono text-purple-400 mt-1 block">{formatBRL(analytics.totalDrinksRev)}</span>
+                  <span className="text-[11px] text-slate-500">{analytics.slowMovers.length} item(ns) com giro baixo/zerado</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-8 bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-base font-black">Ranking de Consumo por Bebida ({periodLabel})</h3>
+                    <span className="text-xs text-slate-500">Ordenado por quantidade</span>
+                  </div>
+
+                  {analytics.drinksRanking.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-400">Nenhum produto cadastrado no cardápio.</div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {analytics.drinksRanking.map((d, idx) => {
+                        const barW = Math.round((d.qty / topDrinkMaxQty) * 100);
+                        const shareQty = analytics.totalUnitsSold > 0 ? ((d.qty / analytics.totalUnitsSold) * 100).toFixed(1) : "0.0";
+                        return (
+                          <div key={d.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className={`w-6 h-6 rounded-lg font-mono font-black text-[11px] flex items-center justify-center shrink-0 ${
+                                  idx === 0 ? "bg-emerald-400 text-slate-950" : idx === 1 ? "bg-cyan-400 text-slate-950" : "bg-slate-200 dark:bg-slate-800 text-slate-500"
+                                }`}>
+                                  #{idx + 1}
+                                </span>
+                                <div className="min-w-0">
+                                  <span className="font-black text-slate-900 dark:text-white truncate block">{d.name}</span>
+                                  <span className="text-[10px] text-slate-400">{d.category} • Preço unit.: {formatBRL(d.price)}</span>
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <div className="font-mono font-black text-sm text-cyan-500">
+                                  {d.qty} un <span className="text-[11px] text-slate-400">({shareQty}%)</span>
+                                </div>
+                                <div className="font-mono text-[11px] font-bold text-emerald-500">{formatBRL(d.rev)}</div>
+                              </div>
+                            </div>
+                            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                              <div className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all" style={{ width: `${barW}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* INSIGHT PARA COMPRAS E NOVOS PEDIDOS */}
+                <div className="lg:col-span-4 bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4">
+                  <div>
+                    <span className="text-[10px] font-black uppercase text-amber-500">Apoio a Compras & Promoções</span>
+                    <h3 className="text-base font-black">Sugestão de Pedidos</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">Identifique o que sai mais e quais bebidas estão paradas no bar.</p>
+                  </div>
+
+                  <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-500/30 rounded-xl p-3.5 space-y-1.5 text-xs">
+                    <div className="font-black text-emerald-800 dark:text-emerald-300">🔥 Carro-Chefe (Reforçar Pedido)</div>
+                    {analytics.drinksRanking.filter(d => d.qty > 0).slice(0, 3).map(d => (
+                      <div key={d.id} className="flex justify-between">
+                        <span>• {d.name}</span>
+                        <strong className="font-mono">{d.qty} un</strong>
+                      </div>
+                    ))}
+                    {analytics.drinksRanking.filter(d => d.qty > 0).length === 0 && (
+                      <div className="text-slate-500">Nenhuma venda registrada neste filtro.</div>
+                    )}
+                  </div>
+
+                  <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-500/30 rounded-xl p-3.5 space-y-1.5 text-xs">
+                    <div className="font-black text-amber-800 dark:text-amber-300">🐢 Baixo Giro (Avaliar Troca / Combo)</div>
+                    {analytics.slowMovers.length === 0 ? (
+                      <div className="text-slate-500">Todas as bebidas do cardápio tiveram boa saída!</div>
+                    ) : (
+                      analytics.slowMovers.slice(0, 5).map(d => (
+                        <div key={d.id} className="flex justify-between">
+                          <span>• {d.name}</span>
+                          <strong className="font-mono text-amber-600 dark:text-amber-400">{d.qty} un</strong>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =============================================================== */}
+          {/* RELATÓRIO 2: BAILES & DIAS MAIS MOVIMENTADOS (PÚBLICO & BANDAS) */}
+          {/* =============================================================== */}
+          {subTab === "publico" && (
+            <div className="space-y-4">
+              {/* COMPARATIVO POR DIA DA SEMANA (EX: SÁBADO X DOMINGO) */}
+              <div className="bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-3">
+                <div>
+                  <span className="text-[10px] font-black uppercase text-cyan-500">Análise de Movimento por Dia</span>
+                  <h3 className="text-base font-black">Desempenho por Dia da Semana ({periodLabel})</h3>
+                  <p className="text-xs text-slate-500">Compare a média de público e consumo no bar por dia da semana para avaliar o impacto das atrações.</p>
+                </div>
+                {analytics.weekdayRanking.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-slate-400">Nenhum baile encontrado neste período.</div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {analytics.weekdayRanking.map(w => (
+                      <div key={w.day} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-black text-sm text-cyan-500">{w.day}</span>
+                          <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">{w.count} baile(s)</span>
+                        </div>
+                        <div className="flex justify-between pt-1">
+                          <span className="text-slate-500">Média Público:</span>
+                          <strong className="font-mono">{w.avgPeople} pessoas</strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-500">Média Faturamento:</span>
+                          <strong className="font-mono text-emerald-500">{formatBRL(w.avgRev)}</strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-500">Consumo Bar/Pessoa:</span>
+                          <strong className="font-mono text-purple-400">{formatBRL(w.avgBarSpend)}</strong>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* RANKING DE BAILES & ATRAÇÕES (BANDAS) */}
+              <div className="bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-3">
+                <h3 className="text-base font-black">Ranking de Público & Atrações por Baile ({periodLabel})</h3>
+                {analytics.eventStats.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400">Nenhum baile cadastrado neste período.</div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {analytics.eventStats.map((ev, idx) => {
+                      const barW = Math.round((ev.totalPeople / topEventMaxPeople) * 100);
+                      return (
+                        <div key={ev.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-500 font-mono font-black text-[10px]">#{idx + 1}</span>
+                                <span className="font-black text-sm text-slate-900 dark:text-white">{ev.title}</span>
+                                <span className="text-slate-400 font-mono">({ev.dayOfWeek} • {ev.date.split("-").reverse().join("/")})</span>
+                              </div>
+                              <div className="text-slate-500 mt-0.5">
+                                Atrações: <strong className="text-slate-700 dark:text-slate-200">{ev.band || "Não informada"}</strong> • Ingresso: <strong>{formatBRL(ev.ticketPrice)}</strong>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-3 text-right">
+                              <div>
+                                <span className="text-[10px] text-slate-400 block">Público Total</span>
+                                <strong className="font-mono text-sm text-cyan-500">{ev.totalPeople} pess.</strong>
+                                <span className="text-[10px] text-slate-400 block">({ev.paid} pag / {ev.courtesy} cort)</span>
+                              </div>
+                              <div>
+                                <span className="text-[10px] text-slate-400 block">Bar / Pessoa</span>
+                                <strong className="font-mono text-sm text-purple-400">{formatBRL(ev.barPerPerson)}</strong>
+                              </div>
+                              <div>
+                                <span className="text-[10px] text-slate-400 block">Faturamento</span>
+                                <strong className="font-mono text-sm text-emerald-500">{formatBRL(ev.grossRev)}</strong>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div className="h-full rounded-full bg-gradient-to-r from-purple-500 to-cyan-400" style={{ width: `${barW}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* =============================================================== */}
+          {/* RELATÓRIO 3: RELATÓRIO DE ESTOQUE, AUTONOMIA E REPOSIÇÃO        */}
+          {/* =============================================================== */}
+          {subTab === "estoque" && (
+            <div className="bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-black">Relatório de Posição & Giro de Estoque ({periodLabel})</h3>
+                  <p className="text-xs text-slate-500">Saída registrada nas vendas do período, saldo atual em unidades/fardos e sugestão de pedido.</p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] uppercase text-slate-400">
+                      <th className="py-2.5 pr-3">Produto</th>
+                      <th className="py-2.5 px-3">Categoria</th>
+                      <th className="py-2.5 px-3 text-right">Saída ({periodLabel})</th>
+                      <th className="py-2.5 px-3 text-right">Saldo Atual</th>
+                      <th className="py-2.5 px-3 text-right">Mínimo</th>
+                      <th className="py-2.5 px-3 text-center">Autonomia</th>
+                      <th className="py-2.5 pl-3 text-right">Status / Pedido</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {analytics.inventoryReport.map(inv => (
+                      <tr key={inv.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
+                        <td className="py-3 pr-3 font-black text-slate-900 dark:text-white">{inv.name}</td>
+                        <td className="py-3 px-3 text-slate-500">{inv.category}</td>
+                        <td className="py-3 px-3 text-right font-mono font-bold text-cyan-500">{inv.consumed} {inv.unit}</td>
+                        <td className="py-3 px-3 text-right font-mono font-black">
+                          {inv.stock} {inv.unit}
+                          {inv.packSize > 1 && <span className="block text-[10px] text-slate-400">({(inv.stock / inv.packSize).toFixed(1)} {inv.packLabel})</span>}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono text-slate-500">{inv.minStock} {inv.unit}</td>
+                        <td className="py-3 px-3 text-center font-mono font-bold">
+                          {inv.bailesAutonomy === "∞" ? "—" : `~${inv.bailesAutonomy} baile(s)`}
+                        </td>
+                        <td className="py-3 pl-3 text-right">
+                          {inv.isLow ? (
+                            <span className="px-2.5 py-1 rounded-full bg-red-600 text-white font-black text-[10px]">
+                              PEDIR {inv.suggestedPacks} {inv.packLabel}
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-500 font-black text-[10px]">
+                              ESTOQUE OK
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* =============================================================== */}
+          {/* RELATÓRIO 4: DRE GERENCIAL & FECHAMENTO EXECUTIVO               */}
+          {/* =============================================================== */}
+          {subTab === "dre" && (
+            <div className="bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <span className="text-[10px] font-black uppercase text-emerald-500">Demonstrativo Gerencial</span>
+                  <h3 className="text-lg font-black">DRE Consolidado — {periodLabel}</h3>
+                </div>
+                <span className={`px-3 py-1 rounded-full text-xs font-black ${
+                  analytics.netResult >= 0 ? "bg-emerald-500/20 text-emerald-400" : "bg-red-600 text-white"
+                }`}>
+                  Margem Líquida: {analytics.marginPct.toFixed(1)}%
+                </span>
+              </div>
+
+              <div className="space-y-2.5 text-sm">
+                <div className="flex justify-between py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-950">
+                  <span className="font-bold">(+) Receita de Bilheteria / Portaria ({analytics.paidTicketsCount} pagantes)</span>
+                  <span className="font-mono font-black text-cyan-500">{formatBRL(analytics.portariaTotal)}</span>
+                </div>
+                <div className="flex justify-between py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-950">
+                  <span className="font-bold">(+) Receita de Bar PDV ({analytics.totalUnitsSold} itens)</span>
+                  <span className="font-mono font-black text-purple-400">{formatBRL(analytics.barTotal)}</span>
+                </div>
+                <div className="flex justify-between py-2.5 px-3 rounded-xl bg-cyan-500/10 border border-cyan-400/30 font-black">
+                  <span>(=) FATURAMENTO BRUTO TOTAL</span>
+                  <span className="font-mono text-base">{formatBRL(analytics.grossTotal)}</span>
+                </div>
+
+                <div className="flex justify-between py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 text-rose-500">
+                  <span>(-) Cachês de Bandas & Despesas Variáveis do Baile</span>
+                  <span className="font-mono font-bold">-{formatBRL(analytics.varTotal)}</span>
+                </div>
+                <div className="flex justify-between py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 text-rose-500">
+                  <span>(-) Diárias da Equipe Escalada</span>
+                  <span className="font-mono font-bold">-{formatBRL(analytics.staffTotal)}</span>
+                </div>
+                <div className="flex justify-between py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-950 text-rose-500">
+                  <span>(-) Despesas Fixas do Salão (Aluguel, Energia, ECAD)</span>
+                  <span className="font-mono font-bold">-{formatBRL(analytics.fixedApplicable)}</span>
+                </div>
+
+                <div className={`flex justify-between items-center py-3.5 px-4 rounded-2xl border-2 font-black text-base ${
+                  analytics.netResult >= 0
+                    ? "bg-emerald-500/15 border-emerald-400 text-emerald-500"
+                    : "bg-red-950/40 border-red-500 text-red-400"
+                }`}>
+                  <span>(=) LUCRO LÍQUIDO GERENCIAL</span>
+                  <span className="font-mono text-xl">{formatBRL(analytics.netResult)}</span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       );
     }
