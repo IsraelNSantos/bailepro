@@ -3106,6 +3106,22 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         showToast(`Estoque de ${item.name} definido para ${next} ${item.unit}`);
       };
 
+      const setMinStock = (item, rawVal) => {
+        const parsed = parseFloat(String(rawVal).replace(",", "."));
+        if (isNaN(parsed) || parsed < 0 || parsed === item.minStock) return;
+        const next = Number(parsed.toFixed(2));
+        setInventory(prev => prev.map(i => i.id === item.id ? { ...i, minStock: next } : i));
+        dbSync("inventory", "update", { min_stock: next }, "id", item.id);
+        recordAudit({
+          module: "Estoque",
+          action: "UPDATE",
+          description: `Alterou estoque mínimo de ${item.name}: ${item.minStock} → ${next} ${item.unit}`,
+          oldValue: { minStock: item.minStock },
+          newValue: { minStock: next }
+        });
+        showToast(`Estoque mínimo de ${item.name} definido para ${next} ${item.unit}`);
+      };
+
       const handleDeleteItem = (item) => {
         setInventory(prev => prev.filter(i => i.id !== item.id));
         dbSync("inventory", "delete", null, "id", item.id);
@@ -3246,14 +3262,31 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                       <div className="flex items-baseline gap-1.5">
                         <input
                           type="number"
+                          min="0"
                           defaultValue={item.stock}
                           key={`${item.id}-${item.stock}`}
                           onBlur={e => setExactStock(item, e.target.value)}
+                          onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
                           className="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-2 py-1 text-lg font-black font-mono text-slate-900 dark:text-white"
                         />
                         <span className="text-xs text-slate-500">{item.unit}</span>
                       </div>
                       <span className="text-xs font-bold text-amber-600">{packs} {item.packLabel}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-1.5 text-xs">
+                      <span className="font-bold text-slate-500 dark:text-slate-400">Alerta mínimo:</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          defaultValue={item.minStock}
+                          key={`${item.id}-min-${item.minStock}`}
+                          onBlur={e => setMinStock(item, e.target.value)}
+                          onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
+                          className="w-16 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-0.5 text-xs font-mono font-black text-right text-slate-900 dark:text-white"
+                        />
+                        <span className="text-[11px] text-slate-500">{item.unit}</span>
+                      </div>
                     </div>
                     <div className="flex gap-1.5">
                       <button type="button" onClick={() => adjustStock(item, item.packSize)} className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs">
