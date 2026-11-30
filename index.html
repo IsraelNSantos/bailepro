@@ -152,20 +152,34 @@
       return `${d}/${m}/${y} ${timePart || ""}`;
     };
 
-    // Detecta se abriu pelo "Link Direto da Equipe" (?sb_url=...&sb_key=...)
+    // Configuração padrão do Supabase embutida (abre sempre na tela de Login)
+    const DEFAULT_SUPABASE_CONFIG = {
+      url: "https://rispynsmagsdapcstgvu.supabase.co",
+      anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJpc3B5bnNtYWdzZGFwY3N0Z3Z1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4OTY0ODUsImV4cCI6MjExMTQ3MjQ4NX0.oD-NwMngsbzBSPzB8fIXJnGUh4nEJE-mD6OqSDNCTb8"
+    };
+
+    const sanitizeSupabaseUrl = (rawUrl) => {
+      return String(rawUrl || "").trim().replace(/\/rest\/v1\/?$/i, "").replace(/\/+$/, "");
+    };
+
+    // Detecta se abriu pelo "Link Direto da Equipe" (?sb_url=...&sb_key=...) ou usa o padrão embutido
     const loadInitialSupabaseConfig = () => {
       try {
         const params = new URLSearchParams(window.location.search);
         const qUrl = params.get("sb_url");
         const qKey = params.get("sb_key");
         if (qUrl && qKey) {
-          const clean = { url: qUrl.trim().replace(/\/+$/, ""), anonKey: qKey.trim() };
+          const clean = { url: sanitizeSupabaseUrl(qUrl), anonKey: qKey.trim() };
           safeStorage.set("bailepro_sb_config", clean);
           window.history.replaceState({}, document.title, window.location.pathname);
           return clean;
         }
       } catch (err) {}
-      return safeStorage.get("bailepro_sb_config", { url: "", anonKey: "" });
+      const stored = safeStorage.get("bailepro_sb_config", null);
+      if (stored && stored.url && stored.anonKey) {
+        return { url: sanitizeSupabaseUrl(stored.url), anonKey: stored.anonKey.trim() };
+      }
+      return DEFAULT_SUPABASE_CONFIG;
     };
 
     // =========================================================================
