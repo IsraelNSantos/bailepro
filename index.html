@@ -701,7 +701,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_fixedExpenses", fixedExpenses); }, [fixedExpenses, mode]);
       useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_staff", staff); }, [staff, mode]);
       useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_contacts", contacts); }, [contacts, mode]);
-      useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_waiters", waiters); }, [waiters, mode]);
+      useEffect(() => { safeStorage.set("bailepro_waiters", waiters); }, [waiters]);
       useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_waiterLoads", waiterLoads); }, [waiterLoads, mode]);
       useEffect(() => { if (mode === "DEMO") safeStorage.set("bailepro_auditLogs", auditLogs); }, [auditLogs, mode]);
 
@@ -933,7 +933,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         const val = Number(parsed.toFixed(2));
         const targetEvt = events.find(e => e.id === eventId);
         if (!targetEvt) {
-          showToast("Nenhum baile selecionado para atualizar.", "error");
+          showToast("Cadastre um baile primeiro na aba Agenda & Equipe (ou carregue o modelo inicial).", "error");
           return false;
         }
         const oldVal = targetEvt.ticketPrice ?? 0;
@@ -1237,6 +1237,8 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
             {activeTab === "portaria" && (currentUser.role === "ADMIN" || currentUser.role === "OPERADOR_PORTARIA") && (
               <PortariaView
                 activeEvent={activeEvent}
+                hasEvents={events.length > 0}
+                setActiveTab={setActiveTab}
                 tickets={tickets}
                 setTickets={setTickets}
                 currentUser={currentUser}
@@ -1273,6 +1275,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                 barProducts={barProducts}
                 waiters={waiters}
                 setWaiters={setWaiters}
+                staff={staff}
                 waiterLoads={waiterLoads}
                 setWaiterLoads={setWaiterLoads}
                 inventory={inventory}
@@ -1322,6 +1325,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                 activeEvent={activeEvent}
                 events={events}
                 setEvents={setEvents}
+                setContextFilter={setContextFilter}
                 staff={staff}
                 setStaff={setStaff}
                 contacts={contacts}
@@ -2011,7 +2015,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
     // =========================================================================
     // PORTARIA / BILHETERIA
     // =========================================================================
-    function PortariaView({ activeEvent, tickets, setTickets, currentUser, onUpdateFloat, onUpdateTicketPrice, dbSync, recordAudit, showToast }) {
+    function PortariaView({ activeEvent, hasEvents, setActiveTab, tickets, setTickets, currentUser, onUpdateFloat, onUpdateTicketPrice, dbSync, recordAudit, showToast }) {
       const [qty, setQty] = useState(1);
       const [method, setMethod] = useState("PIX");
       const [cashReceived, setCashReceived] = useState("");
@@ -2073,6 +2077,24 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
 
       return (
         <div className="space-y-5">
+          {!hasEvents && (
+            <div className="bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-amber-900 dark:text-amber-200">
+                <strong className="text-sm block">⚠️ Nenhum baile cadastrado ainda no banco!</strong>
+                Para editar o valor da entrada e registrar ingressos, cadastre seu primeiro baile na aba <strong>Agenda & Equipe</strong> (ou clique em "Carregar Modelo Inicial" no topo).
+              </div>
+              {currentUser.role === "ADMIN" && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("agenda")}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-white font-black text-xs shrink-0"
+                >
+                  Ir para Agenda & Equipe →
+                </button>
+              )}
+            </div>
+          )}
+
           <InitialFloatBanner
             title="Bilheteria / Portaria"
             floatAmount={activeEvent.portariaInitialFloat ?? DEFAULT_FLOAT}
@@ -2549,10 +2571,13 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
     // GARÇONS VOLANTES DA PISTA
     // =========================================================================
     function GarconsVolantesView({
-      activeEvent, barProducts, waiters, setWaiters, waiterLoads, setWaiterLoads,
+      activeEvent, barProducts, waiters, setWaiters, staff = [], waiterLoads, setWaiterLoads,
       inventory, setInventory, barSales, setBarSales, currentUser, dbSync, recordAudit, showToast
     }) {
       const [showNewForm, setShowNewForm] = useState(false);
+      const [showManageWaiters, setShowManageWaiters] = useState(false);
+      const [regName, setRegName] = useState("");
+      const [regBadge, setRegBadge] = useState("Pista");
       const [selectedWaiterId, setSelectedWaiterId] = useState(waiters[0]?.id || "");
       const [newWaiterName, setNewWaiterName] = useState("");
       const [changeFloat, setChangeFloat] = useState("100");
@@ -2560,6 +2585,48 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       const [settlingLoad, setSettlingLoad] = useState(null);
       const [returnedMap, setReturnedMap] = useState({});
       const [settleMethod, setSettleMethod] = useState("DINHEIRO");
+
+      // Combina garçons cadastrados aqui + garçons lançados na Escala (Agenda & Equipe)
+      const allWaiters = useMemo(() => {
+        const list = [...waiters];
+        const existingNames = new Set(list.map(w => String(w.name || "").trim().toLowerCase()));
+        (staff || []).forEach(s => {
+          const roleLower = String(s.role || "").toLowerCase();
+          if (roleLower.includes("garçom") || roleLower.includes("garcom")) {
+            const key = String(s.name || "").trim().toLowerCase();
+            if (key && !existingNames.has(key)) {
+              existingNames.add(key);
+              list.push({ id: `stf-wtr-${s.id}`, name: s.name, badge: s.role, fromStaff: true });
+            }
+          }
+        });
+        return list;
+      }, [waiters, staff]);
+
+      useEffect(() => {
+        if (!allWaiters.some(w => w.id === selectedWaiterId) && allWaiters.length > 0) {
+          setSelectedWaiterId(allWaiters[0].id);
+        }
+      }, [allWaiters, selectedWaiterId]);
+
+      const handleRegisterWaiter = (e) => {
+        e.preventDefault();
+        if (!regName.trim()) return;
+        const created = {
+          id: `wtr-${Date.now()}`,
+          name: regName.trim(),
+          badge: regBadge.trim() || "Pista"
+        };
+        setWaiters(prev => [...prev, created]);
+        setSelectedWaiterId(created.id);
+        setRegName("");
+        showToast(`Garçom ${created.name} cadastrado com sucesso!`);
+      };
+
+      const handleRemoveWaiter = (w) => {
+        setWaiters(prev => prev.filter(item => item.id !== w.id));
+        showToast(`Garçom ${w.name} removido da lista.`, "info");
+      };
 
       const eventLoads = useMemo(() => waiterLoads.filter(l => l.eventId === activeEvent.id), [waiterLoads, activeEvent.id]);
 
@@ -2574,8 +2641,9 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           return;
         }
 
-        let waiterName = waiters.find(w => w.id === selectedWaiterId)?.name || "Garçom Pista";
-        let waiterBadge = waiters.find(w => w.id === selectedWaiterId)?.badge || "Pista";
+        const picked = allWaiters.find(w => w.id === selectedWaiterId);
+        let waiterName = picked?.name || "Garçom Pista";
+        let waiterBadge = picked?.badge || "Pista";
         let waiterId = selectedWaiterId || `wtr-${Date.now()}`;
 
         if (newWaiterName.trim()) {
@@ -2707,13 +2775,72 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
               <span className="text-[11px] font-black uppercase text-amber-600">Controle Consignado</span>
               <h2 className="text-xl font-black text-slate-900 dark:text-white">Garçons Volantes da Pista</h2>
             </div>
-            <button
-              onClick={() => setShowNewForm(!showNewForm)}
-              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-white font-black text-xs shadow-sm"
-            >
-              {showNewForm ? "Fechar Formulário" : "+ Nova Saída / Carga Pista"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowManageWaiters(!showManageWaiters)}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-black text-xs"
+              >
+                {showManageWaiters ? "Fechar Cadastro" : "👤 Cadastrar / Gerenciar Garçons"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowNewForm(!showNewForm)}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-white font-black text-xs shadow-sm"
+              >
+                {showNewForm ? "Fechar Formulário" : "+ Nova Saída / Carga Pista"}
+              </button>
+            </div>
           </div>
+
+          {showManageWaiters && (
+            <div className="bg-white dark:bg-slate-900 border-2 border-sky-400 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">Cadastro de Garçons da Pista</h3>
+                <p className="text-xs text-slate-500">Cadastre seus garçons reais ou exclua os nomes de exemplo. Quem você cadastrar como "Garçom Pista" na Escala também aparece aqui automaticamente.</p>
+              </div>
+              <form onSubmit={handleRegisterWaiter} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  placeholder="Nome do garçom (ex: João Silva)"
+                  value={regName}
+                  onChange={e => setRegName(e.target.value)}
+                  className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="Setor / Pista (ex: Pista 01, Salão)"
+                  value={regBadge}
+                  onChange={e => setRegBadge(e.target.value)}
+                  className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <button type="submit" className="py-2 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs">
+                  + Salvar Garçom
+                </button>
+              </form>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {allWaiters.map(w => (
+                  <div key={w.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-black truncate">{w.name}</div>
+                      <div className="text-[10px] text-slate-500">{w.badge}{w.fromStaff ? " • (Escala)" : ""}</div>
+                    </div>
+                    {!w.fromStaff && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveWaiter(w)}
+                        title="Excluir garçom"
+                        className="p-1.5 rounded-lg bg-red-100 dark:bg-red-500/20 text-red-600 dark:text-red-400"
+                      >
+                        <Icon name="trash-2" size={14} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {showNewForm && (
             <form onSubmit={handleDispatchLoad} className="bg-white dark:bg-slate-900 border-2 border-amber-400 rounded-2xl p-5 shadow-sm space-y-4">
@@ -2721,7 +2848,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                 <div>
                   <label className="block text-xs font-bold mb-1">Garçom Cadastrado</label>
                   <select value={selectedWaiterId} onChange={e => setSelectedWaiterId(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs">
-                    {waiters.map(w => <option key={w.id} value={w.id}>{w.name} ({w.badge})</option>)}
+                    {allWaiters.map(w => <option key={w.id} value={w.id}>{w.name} ({w.badge})</option>)}
                   </select>
                 </div>
                 <div>
@@ -3114,7 +3241,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
     // AGENDA, ESCALA DE DIÁRIAS & LOGINS DE FUNCIONÁRIOS
     // =========================================================================
     function AgendaEquipeView({
-      activeEvent, events, setEvents, staff, setStaff, contacts,
+      activeEvent, events, setEvents, setContextFilter, staff, setStaff, contacts,
       usersProfile, setUsersProfile, mode, sbConfig, supabase, onCopyTeamLink,
       dbSync, recordAudit, showToast
     }) {
@@ -3253,6 +3380,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         const dObj = new Date(eDate + "T12:00:00");
         const days = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
         const combinedBands = eBand2.trim() ? `${eBand1.trim()} + ${eBand2.trim()}` : eBand1.trim();
+        const parsedPrice = parseFloat(String(ePrice ?? "0").replace(",", "."));
         const created = {
           id: `evt-${Date.now()}`,
           date: eDate,
@@ -3261,7 +3389,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           band: combinedBands,
           manager: "",
           whatsapp: "",
-          ticketPrice: parseFloat(ePrice) || 0,
+          ticketPrice: isNaN(parsedPrice) ? 0 : Number(parsedPrice.toFixed(2)),
           hasDinner: false,
           dinnerNote: "Ingresso Único",
           bandFee: 0,
@@ -3272,6 +3400,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           status: "Confirmado"
         };
         setEvents(prev => [...prev, created]);
+        if (setContextFilter) setContextFilter(created.id);
         dbSync("events", "insert", mappers.eventToDb(created));
         recordAudit({
           module: "Agenda",
@@ -3281,7 +3410,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           newValue: created
         });
         setETitle(""); setEBand1(""); setEBand2("");
-        showToast("Novo baile agendado com sucesso!");
+        showToast("Novo baile agendado e selecionado com sucesso!");
       };
 
       const startEditEvent = (ev) => {
