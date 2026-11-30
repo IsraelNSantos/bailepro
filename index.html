@@ -1800,305 +1800,13 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
 
       return (
         <div className="space-y-5">
-          {lowStockItems.length > 0 && (
-            <div className="bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-500/40 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-red-700 dark:text-red-300">
-                <Icon name="alert-triangle" size={16} />
-                <span>
-                  {lowStockItems.length} item(ns) abaixo do estoque mínimo: {lowStockItems.slice(0, 3).map(i => i.name).join(", ")}.
-                </span>
-              </div>
-              <button
-                onClick={() => setActiveTab("estoque")}
-                className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black"
-              >
-                Ver Compras →
-              </button>
-            </div>
-          )}
-
-          {/* BANNER DO EVENTO */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <span className="text-[11px] font-black uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                {isMonthView ? "RELATÓRIO CONSOLIDADO DO MÊS" : `${activeEvent.dayOfWeek.toUpperCase()} • ${activeEvent.date.split("-").reverse().join("/")}`}
-              </span>
-              <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-0.5">
-                {isMonthView ? `Todos os Bailes (${events.length} eventos)` : activeEvent.title}
-              </h1>
-              {!isMonthView && (
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Ingresso: <strong>{formatBRL(activeEvent.ticketPrice)}</strong> • {activeEvent.dinnerNote}
-                </p>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {!isMonthView && (
-                <button
-                  onClick={() => setProrateFixed(!prorateFixed)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-black border transition ${
-                    prorateFixed
-                      ? "bg-amber-100 dark:bg-amber-500/20 border-amber-400 text-amber-900 dark:text-amber-300"
-                      : "bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300"
-                  }`}
-                >
-                  {prorateFixed ? "✓ Rateio Fixo Ativo" : "Rateio Fixo Desligado"}
-                </button>
-              )}
-              <button
-                onClick={handleExportCSV}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm"
-              >
-                <Icon name="file-spreadsheet" size={15} />
-                Exportar Excel / CSV
-              </button>
-            </div>
-          </div>
-
-          {/* KPIs PRINCIPAIS */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-                <span>Receita Portaria</span>
-                <Icon name="ticket" size={16} className="text-emerald-600" />
-              </div>
-              <div className="text-2xl font-black font-mono text-slate-900 dark:text-white mt-2">{formatBRL(metrics.portariaRev)}</div>
-              <div className="text-[11px] text-slate-500 mt-1">{metrics.paidCount} pagantes + {metrics.courtesyCount} cortesias</div>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-                <span>Receita Bar (PDV + Pista)</span>
-                <Icon name="beer" size={16} className="text-amber-600" />
-              </div>
-              <div className="text-2xl font-black font-mono text-amber-600 dark:text-amber-400 mt-2">{formatBRL(metrics.barRev)}</div>
-              <div className="text-[11px] text-slate-500 mt-1">Bruto Total: <strong>{formatBRL(metrics.totalRev)}</strong></div>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-                <span>Saídas + Diárias</span>
-                <Icon name="trending-down" size={16} className="text-rose-600" />
-              </div>
-              <div className="text-2xl font-black font-mono text-rose-600 dark:text-rose-400 mt-2">{formatBRL(metrics.varCost + metrics.staffCost)}</div>
-              <div className="text-[11px] text-slate-500 mt-1">Saídas: {formatBRL(metrics.varCost)} • Equipe: {formatBRL(metrics.staffCost)}</div>
-            </div>
-
-            <div className={`border-2 rounded-2xl p-4 shadow-sm ${
-              metrics.netProfit >= 0
-                ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-500/50"
-                : "bg-red-50 dark:bg-red-950/30 border-red-400 dark:border-red-500/50"
-            }`}>
-              <div className="flex items-center justify-between text-xs font-black text-emerald-800 dark:text-emerald-300">
-                <span>Lucro Líquido Real</span>
-                <Icon name="wallet" size={16} />
-              </div>
-              <div className={`text-2xl font-black font-mono mt-2 ${metrics.netProfit >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300"}`}>
-                {formatBRL(metrics.netProfit)}
-              </div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
-                Após rateio fixo ({formatBRL(metrics.fixedShare)})
-              </div>
-            </div>
-          </div>
-
-          {/* RESUMO DE GAVETAS E RECEBIMENTOS */}
-          {!isMonthView && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-              <div className="bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-500/30 rounded-2xl p-4 shadow-sm">
-                <span className="text-[11px] font-black uppercase text-emerald-700 dark:text-emerald-400">Gaveta Portaria (Troco + Dinheiro)</span>
-                <div className="text-xl font-black font-mono text-slate-900 dark:text-white mt-1">
-                  {formatBRL(metrics.portariaFloat + metrics.portariaCash)}
-                </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Troco: {formatBRL(metrics.portariaFloat)} + Vendas Espécie: {formatBRL(metrics.portariaCash)}
-                </p>
-              </div>
-              <div className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/30 rounded-2xl p-4 shadow-sm">
-                <span className="text-[11px] font-black uppercase text-amber-700 dark:text-amber-400">Gaveta Bar (Troco + Dinheiro)</span>
-                <div className="text-xl font-black font-mono text-amber-700 dark:text-amber-400 mt-1">
-                  {formatBRL(metrics.barFloat + metrics.barCash)}
-                </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Troco: {formatBRL(metrics.barFloat)} + Vendas Espécie: {formatBRL(metrics.barCash)}
-                </p>
-              </div>
-              <div className="bg-white dark:bg-slate-900 border border-sky-300 dark:border-sky-500/30 rounded-2xl p-4 shadow-sm">
-                <span className="text-[11px] font-black uppercase text-sky-700 dark:text-sky-400">Conta Bancária (Pix + Cartão)</span>
-                <div className="text-xl font-black font-mono text-sky-700 dark:text-sky-300 mt-1">
-                  {formatBRL(metrics.pixTotal + metrics.cardTotal)}
-                </div>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  PIX: {formatBRL(metrics.pixTotal)} • Cartão: {formatBRL(metrics.cardTotal)}
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* LANÇAR PAGAMENTOS E SAÍDAS DO BAILE */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <Icon name="minus-circle" size={18} className="text-rose-600" />
-                  Pagamentos & Saídas do Baile (Músicos, Limpeza, Cozinha, Garçons)
-                </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Cada saída lançada aqui desconta automaticamente do Lucro Operacional e do Lucro Líquido Real.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab("agenda")}
-                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-xs font-bold text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700"
-              >
-                Ver Escala & Pix da Equipe ({formatBRL(metrics.staffCost)}) →
-              </button>
-            </div>
-
-            <form onSubmit={handleQuickExpense} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-              <select value={expCat} onChange={e => setExpCat(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-900 dark:text-white">
-                <option>Cachê Banda / Músicos</option>
-                <option>Cozinha / Insumos Janta</option>
-                <option>Limpeza</option>
-                <option>Garçons / Equipe Extra</option>
-                <option>Compra Bebidas / Gelo</option>
-                <option>Segurança / Divulgação</option>
-                <option>Outros Pagamentos</option>
-              </select>
-              <input type="text" required placeholder="Ex: Pagamento Banda, Diária Limpeza..." value={expDesc} onChange={e => setExpDesc(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-900 dark:text-white" />
-              <input type="number" step="0.01" required placeholder="Valor R$" value={expAmount} onChange={e => setExpAmount(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-mono font-bold text-slate-900 dark:text-white" />
-              <select value={expMethod} onChange={e => setExpMethod(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-900 dark:text-white">
-                <option value="PIX">PIX</option>
-                <option value="DINHEIRO">DINHEIRO</option>
-                <option value="CARTAO">CARTÃO / TRANSF.</option>
-              </select>
-              <button type="submit" className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs shadow-sm">
-                + Lançar Saída
-              </button>
-            </form>
-
-            {/* LISTA DE SAÍDAS LANÇADAS */}
-            <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-                <span>Saídas registradas ({filteredVarExpensesList.length})</span>
-                <span className="font-mono text-rose-600 dark:text-rose-400">Total Saídas: {formatBRL(metrics.varCost)}</span>
-              </div>
-              {filteredVarExpensesList.length === 0 ? (
-                <div className="py-4 text-center text-xs text-slate-500 bg-slate-50 dark:bg-slate-950 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
-                  Nenhuma saída lançada neste período.
-                </div>
-              ) : (
-                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                  {filteredVarExpensesList.map(exp => (
-                    <div key={exp.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 font-black text-[10px]">
-                            {exp.category}
-                          </span>
-                          <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-[10px]">
-                            {exp.method}
-                          </span>
-                          <span className="text-[10px] text-slate-400 font-mono">{exp.date.split("-").reverse().join("/")}</span>
-                        </div>
-                        <p className="font-bold text-slate-900 dark:text-white mt-1">{exp.description}</p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono font-black text-sm text-rose-600 dark:text-rose-400">
-                          - {formatBRL(exp.amount)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteExpense(exp)}
-                          title="Excluir saída"
-                          className="p-1.5 rounded-lg bg-red-100 dark:bg-red-500/20 text-red-600 dark:text-red-400 hover:bg-red-200"
-                        >
-                          <Icon name="trash-2" size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    // =========================================================================
-    // PORTARIA / BILHETERIA
-    // =========================================================================
-    function PortariaView({ activeEvent, hasEvents, setActiveTab, tickets, setTickets, currentUser, onUpdateFloat, onUpdateTicketPrice, dbSync, recordAudit, showToast }) {
-      const [qty, setQty] = useState(1);
-      const [method, setMethod] = useState("PIX");
-      const [cashReceived, setCashReceived] = useState("");
-      const [editingPrice, setEditingPrice] = useState(false);
-      const [priceDraft, setPriceDraft] = useState(String(activeEvent.ticketPrice || 0));
-
-      useEffect(() => {
-        setPriceDraft(String(activeEvent.ticketPrice || 0));
-        setEditingPrice(false);
-      }, [activeEvent.id, activeEvent.ticketPrice]);
-
-      const handleSavePrice = async () => {
-        await onUpdateTicketPrice(priceDraft);
-        setEditingPrice(false);
-      };
-
-      const eventTickets = useMemo(() => tickets.filter(t => t.eventId === activeEvent.id), [tickets, activeEvent.id]);
-
-      const stats = useMemo(() => {
-        const paid = eventTickets.filter(t => !t.isCourtesy).reduce((a, t) => a + Number(t.qty), 0);
-        const courtesy = eventTickets.filter(t => t.isCourtesy).reduce((a, t) => a + Number(t.qty), 0);
-        const cashSales = eventTickets.filter(t => t.method === "DINHEIRO").reduce((a, t) => a + Number(t.total), 0);
-        const digitalSales = eventTickets.filter(t => t.method === "PIX" || t.method === "CARTAO").reduce((a, t) => a + Number(t.total), 0);
-        const totalIssued = paid + courtesy;
-        const wristbandsLeft = Math.max(0, (activeEvent.initialWristbands || 0) - totalIssued);
-        return { paid, courtesy, cashSales, digitalSales, totalIssued, wristbandsLeft };
-      }, [eventTickets, activeEvent.initialWristbands]);
-
-      const isCourtesy = method === "CORTESIA";
-      const totalValue = isCourtesy ? 0 : qty * activeEvent.ticketPrice;
-      const changeDue = method === "DINHEIRO" && Number(cashReceived) > totalValue ? Number(cashReceived) - totalValue : 0;
-
-      const handleRegisterTicket = () => {
-        if (qty <= 0) return;
-        const created = {
-          id: `tkt-${Date.now()}`,
-          eventId: activeEvent.id,
-          qty,
-          unitPrice: isCourtesy ? 0 : activeEvent.ticketPrice,
-          total: totalValue,
-          method,
-          isCourtesy,
-          createdAt: getNowISO(),
-          operator: currentUser.name
-        };
-        setTickets(prev => [created, ...prev]);
-        dbSync("tickets", "insert", mappers.ticketToDb(created));
-        recordAudit({
-          module: "Portaria",
-          action: "CREATE",
-          description: `Registrou ${qty}x ${isCourtesy ? "Cortesia" : "Ingresso"} (${formatBRL(totalValue)}) no ${method}`,
-          eventId: activeEvent.id,
-          newValue: created
-        });
-        setQty(1);
-        setCashReceived("");
-        showToast(`${qty}x ${isCourtesy ? "Cortesia" : "Ingresso"} registrado (${method})!`);
-      };
-
-      return (
-        <div className="space-y-5">
           {!hasEvents && (
-            <div className="bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-xs text-amber-900 dark:text-amber-200">
-                <strong className="text-sm block">⚠️ Nenhum baile cadastrado ainda no banco!</strong>
-                Para editar o valor da entrada e registrar ingressos, cadastre seu primeiro baile na aba <strong>Agenda & Equipe</strong> (ou clique em "Carregar Modelo Inicial" no topo).
+                <strong className="text-sm block">⚠️ Nenhum baile cadastrado no banco ainda!</strong>
+                Cadastre seu primeiro baile na aba <strong>Agenda & Equipe</strong> para habilitar a edição do valor da entrada e gravar os ingressos.
               </div>
-              {currentUser.role === "ADMIN" && (
+              {setActiveTab && (
                 <button
                   type="button"
                   onClick={() => setActiveTab("agenda")}
@@ -2121,21 +1829,21 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <span className="text-[11px] font-black uppercase text-emerald-600">Bilheteria Rápida</span>
                   <h2 className="text-xl font-black text-slate-900 dark:text-white">{activeEvent.title}</h2>
                   <p className="text-xs text-slate-500 mt-0.5">Atrações: <strong>{activeEvent.band}</strong></p>
                 </div>
                 <div className="text-right">
-                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Valor Unitário</span>
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Valor Unitário</span>
                   {!editingPrice ? (
-                    <div className="flex items-center justify-end gap-2">
+                    <div className="flex items-center justify-end gap-2 mt-0.5">
                       <span className="text-2xl font-black font-mono text-emerald-600">{formatBRL(activeEvent.ticketPrice)}</span>
                       {currentUser.role === "ADMIN" && (
                         <button
                           type="button"
-                          onClick={() => setEditingPrice(true)}
+                          onClick={() => { setPriceDraft(String(activeEvent.ticketPrice || 0)); setEditingPrice(true); }}
                           className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200"
                         >
                           Editar
@@ -2143,40 +1851,35 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                       )}
                     </div>
                   ) : (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        handleSavePrice();
-                      }}
-                      className="flex items-center gap-1.5 mt-1"
-                    >
+                    <div className="flex items-center justify-end gap-1.5 mt-1">
                       <input
                         type="text"
                         inputMode="decimal"
+                        autoFocus
                         value={priceDraft}
                         onChange={e => setPriceDraft(e.target.value)}
-                        placeholder="Ex: 30,00"
-                        className="w-24 bg-slate-50 dark:bg-slate-950 border border-emerald-500 rounded-lg px-2 py-1 text-sm font-mono font-black text-right"
+                        onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); handleSavePrice(); } }}
+                        className="w-24 bg-slate-50 dark:bg-slate-950 border-2 border-emerald-500 rounded-xl px-2.5 py-1.5 text-sm font-mono font-black text-right"
                       />
-                      <button type="submit" className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-black">Salvar</button>
-                      <button type="button" onClick={() => setEditingPrice(false)} className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-xs font-bold">X</button>
-                    </form>
+                      <button type="button" onClick={handleSavePrice} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-black">Salvar</button>
+                      <button type="button" onClick={() => setEditingPrice(false)} className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-bold">X</button>
+                    </div>
                   )}
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-500 mb-2">Quantidade de Pessoas / Pulseiras</label>
-                <div className="grid grid-cols-6 gap-2">
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                   {[1, 2, 3, 4, 5].map(n => (
                     <button
                       key={n}
                       type="button"
                       onClick={() => setQty(n)}
-                      className={`py-3.5 rounded-xl font-black text-lg border transition ${
+                      className={`py-3.5 rounded-2xl font-black text-lg border transition ${
                         qty === n
                           ? "bg-emerald-600 border-emerald-600 text-white shadow-md"
-                          : "bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                          : "bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200"
                       }`}
                     >
                       {n}x
@@ -2185,9 +1888,10 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                   <input
                     type="number"
                     min="1"
+                    max="999"
                     value={qty}
                     onChange={e => setQty(Math.max(1, parseInt(e.target.value) || 1))}
-                    className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-center font-mono font-black text-lg text-slate-900 dark:text-white"
+                    className="py-3 rounded-2xl text-center font-mono font-black text-base bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
                   />
                 </div>
               </div>
@@ -2205,9 +1909,11 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                       key={m.id}
                       type="button"
                       onClick={() => setMethod(m.id)}
-                      className={`py-3 rounded-xl font-black text-xs border transition ${
+                      className={`py-3.5 rounded-2xl font-black text-xs border transition ${
                         method === m.id
-                          ? (m.id === "CORTESIA" ? "bg-purple-600 border-purple-600 text-white" : "bg-slate-900 dark:bg-amber-500 border-slate-900 dark:border-amber-500 text-white dark:text-slate-950")
+                          ? m.id === "CORTESIA"
+                            ? "bg-purple-600 border-purple-600 text-white shadow-md"
+                            : "bg-slate-900 dark:bg-amber-500 border-slate-900 dark:border-amber-500 text-white dark:text-slate-950 shadow-md"
                           : "bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300"
                       }`}
                     >
@@ -2218,20 +1924,20 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
               </div>
 
               {method === "DINHEIRO" && (
-                <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-500/40 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-500/30 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-amber-900 dark:text-amber-300">Recebido R$:</span>
+                    <span className="text-xs font-bold">Recebido (R$):</span>
                     <input
                       type="number"
                       step="1"
-                      placeholder={String(totalValue)}
+                      placeholder="Ex: 100"
                       value={cashReceived}
                       onChange={e => setCashReceived(e.target.value)}
-                      className="w-28 bg-white dark:bg-slate-950 border border-amber-400 rounded-lg px-2.5 py-1.5 text-sm font-mono font-black"
+                      className="w-28 bg-white dark:bg-slate-950 border border-amber-400 rounded-xl px-3 py-1.5 text-sm font-mono font-bold"
                     />
                   </div>
-                  <div className="text-xs font-bold text-amber-900 dark:text-amber-300">
-                    Troco: <strong className="font-mono text-base">{formatBRL(changeDue)}</strong>
+                  <div className="text-sm font-black text-amber-800 dark:text-amber-300">
+                    Troco: <span className="font-mono text-lg">{formatBRL(changeDue)}</span>
                   </div>
                 </div>
               )}
@@ -2239,10 +1945,12 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
               <button
                 type="button"
                 onClick={handleRegisterTicket}
-                className="w-full py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base shadow-lg transition flex items-center justify-center gap-2"
+                className="w-full py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-base shadow-lg flex items-center justify-center gap-2 active:scale-[0.99] transition"
               >
-                <Icon name="check-circle-2" size={20} />
-                Confirmar Entrada • {qty}x ({formatBRL(totalValue)})
+                <Icon name="check-circle-2" size={22} />
+                <span>
+                  Confirmar Entrada • {qty}x ({isCourtesy ? "CORTESIA R$ 0,00" : formatBRL(totalValue)})
+                </span>
               </button>
             </div>
 
@@ -2258,21 +1966,50 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                   <span className="text-2xl font-black font-mono text-purple-600">{stats.courtesy}</span>
                 </div>
               </div>
-              <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex items-center justify-between text-xs">
-                <span className="font-bold text-slate-600 dark:text-slate-300">Pulseiras Restantes</span>
-                <span className="font-mono font-black text-base text-slate-900 dark:text-white">{stats.wristbandsLeft}</span>
+              <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-500">Pulseiras Restantes</span>
+                <span className="text-lg font-black font-mono text-slate-900 dark:text-white">{stats.wristbandsLeft}</span>
               </div>
 
               <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                <span className="text-[11px] font-bold uppercase text-slate-500">Últimas Entradas</span>
-                {eventTickets.slice(0, 15).map(t => (
-                  <div key={t.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 flex items-center justify-between text-xs">
-                    <div>
-                      <span className="font-black text-slate-900 dark:text-white">{t.qty}x {t.isCourtesy ? "Cortesia" : "Ingresso"}</span>
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">{t.method}</span>
-                      <div className="text-[10px] text-slate-400 font-mono">{formatDateTime(t.createdAt)}</div>
+                <span className="text-[11px] font-bold uppercase text-slate-500">Últimas Entradas (Editar Pagamento / Excluir)</span>
+                {eventTickets.slice(0, 20).map(t => (
+                  <div key={t.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-black text-slate-900 dark:text-white">{t.qty}x {t.isCourtesy ? "Cortesia" : "Ingresso"}</span>
+                        <select
+                          value={t.method}
+                          onChange={e => handleUpdateTicketMethod(t, e.target.value)}
+                          title="Alterar forma de pagamento"
+                          className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-black text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 cursor-pointer"
+                        >
+                          <option value="PIX">PIX</option>
+                          <option value="DINHEIRO">DINHEIRO</option>
+                          <option value="CARTAO">CARTÃO</option>
+                          <option value="CORTESIA">CORTESIA</option>
+                        </select>
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono mt-0.5">{formatDateTime(t.createdAt)}</div>
                     </div>
-                    <span className="font-mono font-black text-emerald-600">{formatBRL(t.total)}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-mono font-black text-emerald-600">{formatBRL(t.total)}</span>
+                      {confirmDeleteTicketId === t.id ? (
+                        <div className="flex items-center gap-1">
+                          <button type="button" onClick={() => handleDeleteTicket(t)} className="px-2 py-1 rounded-lg bg-red-600 text-white font-black text-[10px]">Sim</button>
+                          <button type="button" onClick={() => setConfirmDeleteTicketId(null)} className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold text-[10px]">Não</button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteTicketId(t.id)}
+                          title="Excluir lançamento"
+                          className="p-1.5 rounded-lg bg-red-100 dark:bg-red-500/20 text-red-600 dark:text-red-400 hover:bg-red-200"
+                        >
+                          <Icon name="trash-2" size={13} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -2283,7 +2020,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
     }
 
     // =========================================================================
-    // BAR PDV TURBO (1-TOQUE + BAIXA DE ESTOQUE + ESTORNO COM PIN)
+    // BAR PDV TURBO
     // =========================================================================
     function BarPdvView({
       activeEvent, barProducts, inventory, setInventory, barSales, setBarSales,
@@ -2297,31 +2034,39 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       const [refundTarget, setRefundTarget] = useState(null);
       const [pinInput, setPinInput] = useState("");
 
-      // Garçons escalados neste baile (opcional para marcar em 1 toque no PDV)
       const eventWaiters = useMemo(() => {
-        return staff.filter(s =>
+        return (staff || []).filter(s =>
           s.eventId === activeEvent.id &&
-          String(s.role || "").toLowerCase().includes("gar")
+          (String(s.role || "").toLowerCase().includes("garçom") || String(s.role || "").toLowerCase().includes("garcom"))
         );
       }, [staff, activeEvent.id]);
 
-      useEffect(() => {
-        setSourceTag("Balcão Bar");
-      }, [activeEvent.id]);
+      const categories = useMemo(() => {
+        const set = new Set(barProducts.filter(p => p.active).map(p => p.category));
+        return ["Todos", ...Array.from(set)];
+      }, [barProducts]);
 
-      const categories = useMemo(() => ["Todos", ...Array.from(new Set(barProducts.filter(p => p.active).map(p => p.category)))], [barProducts]);
       const visibleProducts = useMemo(() => {
         return barProducts.filter(p => p.active && (catFilter === "Todos" || p.category === catFilter));
       }, [barProducts, catFilter]);
 
       const eventSales = useMemo(() => barSales.filter(s => s.eventId === activeEvent.id), [barSales, activeEvent.id]);
-      const cashSales = useMemo(() => eventSales.filter(s => s.status !== "REFUNDED" && s.method === "DINHEIRO").reduce((a, s) => a + Number(s.total), 0), [eventSales]);
-      const digitalSales = useMemo(() => eventSales.filter(s => s.status !== "REFUNDED" && s.method !== "DINHEIRO").reduce((a, s) => a + Number(s.total), 0), [eventSales]);
+
+      const { cashSales, digitalSales } = useMemo(() => {
+        const valid = eventSales.filter(s => s.status !== "REFUNDED");
+        return {
+          cashSales: valid.filter(s => s.method === "DINHEIRO").reduce((a, s) => a + Number(s.total), 0),
+          digitalSales: valid.filter(s => s.method === "PIX" || s.method === "CARTAO").reduce((a, s) => a + Number(s.total), 0)
+        };
+      }, [eventSales]);
+
+      const cartTotal = useMemo(() => cart.reduce((a, i) => a + i.price * i.qty, 0), [cart]);
+      const changeDue = method === "DINHEIRO" && Number(cashReceived) > cartTotal ? Number(cashReceived) - cartTotal : 0;
 
       const addToCart = (prod) => {
         setCart(prev => {
-          const exists = prev.find(i => i.productId === prod.id);
-          if (exists) return prev.map(i => i.productId === prod.id ? { ...i, qty: i.qty + 1 } : i);
+          const found = prev.find(i => i.productId === prod.id);
+          if (found) return prev.map(i => i.productId === prod.id ? { ...i, qty: i.qty + 1 } : i);
           return [...prev, { productId: prod.id, name: prod.name, price: prod.price, qty: 1 }];
         });
       };
@@ -2330,19 +2075,15 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         setCart(prev => prev.map(i => i.productId === productId ? { ...i, qty: i.qty + delta } : i).filter(i => i.qty > 0));
       };
 
-      const cartTotal = useMemo(() => cart.reduce((a, i) => a + i.price * i.qty, 0), [cart]);
-      const changeDue = method === "DINHEIRO" && Number(cashReceived) > cartTotal ? Number(cashReceived) - cartTotal : 0;
-
-      const applyInventoryDelta = (items, sign = -1) => {
+      const applyInventoryDeltas = (itemsList, multiplier) => {
         const deltas = {};
-        items.forEach(item => {
+        itemsList.forEach(item => {
           const prod = barProducts.find(p => p.id === item.productId);
-          (prod?.recipe || []).forEach(r => {
-            deltas[r.inventoryId] = (deltas[r.inventoryId] || 0) + (Number(r.qty) * item.qty * sign);
+          if (!prod || !prod.recipe) return;
+          prod.recipe.forEach(r => {
+            deltas[r.inventoryId] = (deltas[r.inventoryId] || 0) + (Number(r.qty) * item.qty * multiplier);
           });
         });
-        const updatedIds = Object.keys(deltas);
-        if (updatedIds.length === 0) return;
 
         setInventory(prev => prev.map(inv => {
           if (!deltas[inv.id]) return inv;
@@ -2367,37 +2108,40 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         };
         setBarSales(prev => [sale, ...prev]);
         dbSync("bar_sales", "insert", mappers.saleToDb(sale));
-        applyInventoryDelta(cart, -1);
+        applyInventoryDeltas(cart, -1);
+
         recordAudit({
           module: "Bar",
           action: "CREATE",
-          description: `Venda Bar (${method} • ${sourceTag}): ${cart.map(c => `${c.qty}x ${c.name}`).join(", ")} — ${formatBRL(cartTotal)}`,
+          description: `Venda Bar (${sourceTag}): ${cart.map(i => `${i.qty}x ${i.name}`).join(", ")} — ${formatBRL(cartTotal)} (${method})`,
           eventId: activeEvent.id,
           newValue: sale
         });
+
         setCart([]);
         setCashReceived("");
         setSourceTag("Balcão Bar");
-        showToast(`Venda confirmada: ${formatBRL(cartTotal)} (${method})`);
+        showToast(`Venda de ${formatBRL(cartTotal)} registrada no ${method}!`);
       };
 
       const handleConfirmRefund = (e) => {
         e.preventDefault();
-        if (pinInput.trim() !== (currentUser.pin || ADMIN_PIN)) {
+        if (pinInput !== (currentUser.pin || ADMIN_PIN)) {
           showToast("PIN da Gerência incorreto!", "error");
           return;
         }
-        const target = refundTarget;
-        setBarSales(prev => prev.map(s => s.id === target.id ? { ...s, status: "REFUNDED", refundedBy: currentUser.name } : s));
-        dbSync("bar_sales", "update", { status: "REFUNDED", refunded_by: currentUser.name }, "id", target.id);
-        applyInventoryDelta(target.items || [], +1);
+        setBarSales(prev => prev.map(s => s.id === refundTarget.id ? { ...s, status: "REFUNDED", refundedBy: currentUser.name } : s));
+        dbSync("bar_sales", "update", { status: "REFUNDED", refunded_by: currentUser.name }, "id", refundTarget.id);
+        applyInventoryDeltas(refundTarget.items || [], +1);
+
         recordAudit({
           module: "Bar",
           action: "REFUND",
-          description: `Estornou venda ${target.id} (${formatBRL(target.total)}) com PIN autorizado`,
-          eventId: target.eventId,
-          oldValue: target
+          description: `Estornou venda ${refundTarget.id} (${formatBRL(refundTarget.total)}) com PIN`,
+          eventId: activeEvent.id,
+          oldValue: refundTarget
         });
+
         setRefundTarget(null);
         setPinInput("");
         showToast("Venda estornada e estoque devolvido!", "info");
@@ -3718,34 +3462,34 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                           defaultValue={prod.price}
                           key={`${prod.id}-${prod.price}`}
                           onBlur={e => handleUpdatePrice(prod, e.target.value)}
-                          className="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-2 py-1.5 text-xs font-mono font-black text-right"
+                          className="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-mono font-bold text-right"
                         />
                         <button
                           type="button"
                           onClick={() => startEditProd(prod)}
-                          title="Editar nome e rótulo"
-                          className="p-1.5 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 hover:bg-amber-200"
+                          title="Editar nome, rótulo e preço"
+                          className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-amber-600"
                         >
                           <Icon name="pencil" size={14} />
                         </button>
                         <button
                           type="button"
                           onClick={() => handleToggleActive(prod)}
-                          className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black ${prod.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}
+                          className={`px-2.5 py-1.5 rounded-xl font-black text-[11px] ${prod.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}
                         >
                           {prod.active ? "ATIVO" : "OCULTO"}
                         </button>
                         {confirmDeleteId === prod.id ? (
                           <div className="flex items-center gap-1">
-                            <button type="button" onClick={() => handleDeleteProd(prod)} className="px-2 py-1.5 rounded-lg bg-red-600 text-white font-black text-[10px]">Sim</button>
-                            <button type="button" onClick={() => setConfirmDeleteId(null)} className="px-2 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold text-[10px]">Não</button>
+                            <button type="button" onClick={() => handleDeleteProd(prod)} className="px-2 py-1.5 rounded-xl bg-red-600 text-white font-black text-[10px]">Sim</button>
+                            <button type="button" onClick={() => setConfirmDeleteId(null)} className="px-2 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 font-bold text-[10px]">Não</button>
                           </div>
                         ) : (
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(prod.id)}
-                            title="Excluir produto"
-                            className="p-1.5 rounded-xl bg-red-100 dark:bg-red-500/20 text-red-600 dark:text-red-400"
+                            title="Excluir item do cardápio"
+                            className="p-2 rounded-xl bg-red-100 dark:bg-red-500/20 text-red-600 dark:text-red-400"
                           >
                             <Icon name="trash-2" size={14} />
                           </button>
