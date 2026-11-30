@@ -144,6 +144,29 @@
       return new Date(now.getTime() - offset).toISOString().slice(0, 19);
     };
 
+    // Escolhe automaticamente o baile de hoje (ou de ontem à noite, se o baile passou da meia-noite)
+    const pickBestDefaultEventId = (evList) => {
+      if (!evList || evList.length === 0) return "";
+      const now = new Date();
+      const offset = now.getTimezoneOffset() * 60000;
+      const todayStr = new Date(now.getTime() - offset).toISOString().slice(0, 10);
+      const yesterdayStr = new Date(now.getTime() - offset - 86400000).toISOString().slice(0, 10);
+
+      const exactToday = evList.find(e => e.date === todayStr);
+      if (exactToday) return exactToday.id;
+
+      // Se for madrugada (antes das 08h), prioriza o baile que começou ontem à noite
+      if (now.getHours() < 8) {
+        const yesterdayEvt = evList.find(e => e.date === yesterdayStr);
+        if (yesterdayEvt) return yesterdayEvt.id;
+      }
+
+      // Caso contrário, pega o baile mais recente já ocorrido ou o próximo mais próximo
+      const pastOrToday = evList.filter(e => e.date <= todayStr);
+      if (pastOrToday.length > 0) return pastOrToday[pastOrToday.length - 1].id;
+      return evList[0].id;
+    };
+
     const formatDateTime = (isoStr) => {
       if (!isoStr) return "";
       const clean = String(isoStr).replace(" ", "T").slice(0, 19);
@@ -771,7 +794,11 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           const evList = (evRes.data || []).map(mappers.eventFromDb);
           setEvents(evList);
           if (evList.length > 0) {
-            setContextFilter(prev => (prev === "MONTH" || evList.some(e => e.id === prev)) ? prev : evList[evList.length - 1].id);
+            setContextFilter(prev => {
+              if (prev === "MONTH" && currentUser.role === "ADMIN") return prev;
+              if (evList.some(e => e.id === prev)) return prev;
+              return pickBestDefaultEventId(evList);
+            });
           }
           setInventory((invRes.data || []).map(mappers.invFromDb));
           setBarProducts((prodRes.data || []).map(mappers.prodFromDb));
@@ -990,7 +1017,11 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       };
 
       const activeEvent = useMemo(() => {
-        return events.find(e => e.id === contextFilter) || events[events.length - 1] || INITIAL_EVENTS[1];
+        if (events.length === 0) return INITIAL_EVENTS[1];
+        const found = events.find(e => e.id === contextFilter);
+        if (found) return found;
+        const bestId = pickBestDefaultEventId(events);
+        return events.find(e => e.id === bestId) || events[0];
       }, [events, contextFilter]);
 
       const lowStockItems = useMemo(() => inventory.filter(item => item.stock <= item.minStock), [inventory]);
@@ -1146,9 +1177,8 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                 <div className="flex items-center gap-2">
                   <Icon name="calendar" size={16} className="text-amber-600 dark:text-amber-400" />
                   <select
-                    value={contextFilter}
+                    value={contextFilter === "MONTH" && currentUser.role !== "ADMIN" ? activeEvent.id : contextFilter}
                     onChange={e => setContextFilter(e.target.value)}
-                    disabled={currentUser.role !== "ADMIN"}
                     className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 shadow-sm"
                   >
                     {events.map(ev => (
@@ -1305,6 +1335,12 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                 events={events}
                 setEvents={setEvents}
                 setContextFilter={setContextFilter}
+                tickets={tickets}
+                setTickets={setTickets}
+                barSales={barSales}
+                setBarSales={setBarSales}
+                variableExpenses={variableExpenses}
+                setVariableExpenses={setVariableExpenses}
                 staff={staff}
                 setStaff={setStaff}
                 contacts={contacts}
@@ -3803,10 +3839,66 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
     // AGENDA, ESCALA DE DIÁRIAS & LOGINS DE FUNCIONÁRIOS
     // =========================================================================
     function AgendaEquipeView({
-      activeEvent, events, setEvents, setContextFilter, staff, setStaff, contacts,
+      activeEvent, events, setEvents, setContextFilter,
+      tickets = [], setTickets, barSales = [], setBarSales,
+      variableExpenses = [], setVariableExpenses,
+      staff, setStaff, contacts,
       usersProfile, setUsersProfile, mode, sbConfig, supabase, onCopyTeamLink,
       dbSync, recordAudit, showToast
     }) {
+      // Estado Mover Lançamentos entre Bailes (correção de data lançada errada)
+      const [moveFromId, setMoveFromId] = useState("");
+      const [moveToId, setMoveToId] = useState("");
+      const [movingRecords, setMovingRecords] = useState(false);
+
+      useEffect(() => {
+        if (events.length >= 2) {
+          if (!events.some(e => e.id === moveFromId)) setMoveFromId(events[events.length - 1].id);
+          if (!events.some(e => e.id === moveToId)) setMoveToId(events[0].id);
+        }
+      }, [events, moveFromId, moveToId]);
+
+      const handleMoveEventRecords = async () => {
+        if (!moveFromId || !moveToId || moveFromId === moveToId) {
+          showToast("Escolha dois bailes diferentes (Origem e Destino).", "error");
+          return;
+        }
+        const fromEvt = events.find(e => e.id === moveFromId);
+        const toEvt = events.find(e => e.id === moveToId);
+        const tCount = tickets.filter(t => t.eventId === moveFromId).length;
+        const sCount = barSales.filter(s => s.eventId === moveFromId).length;
+        const eCount = variableExpenses.filter(v => v.eventId === moveFromId).length;
+
+        if (tCount + sCount + eCount === 0) {
+          showToast("Não há ingressos, vendas do bar ou saídas no baile de origem selecionado.", "info");
+          return;
+        }
+
+        setMovingRecords(true);
+        try {
+          if (setTickets) setTickets(prev => prev.map(t => t.eventId === moveFromId ? { ...t, eventId: moveToId } : t));
+          if (setBarSales) setBarSales(prev => prev.map(s => s.eventId === moveFromId ? { ...s, eventId: moveToId } : s));
+          if (setVariableExpenses) setVariableExpenses(prev => prev.map(v => v.eventId === moveFromId ? { ...v, eventId: moveToId } : v));
+
+          await Promise.all([
+            dbSync("tickets", "update", { event_id: moveToId }, "event_id", moveFromId),
+            dbSync("bar_sales", "update", { event_id: moveToId }, "event_id", moveFromId),
+            dbSync("variable_expenses", "update", { event_id: moveToId }, "event_id", moveFromId)
+          ]);
+
+          if (setContextFilter) setContextFilter(moveToId);
+          recordAudit({
+            module: "Agenda",
+            action: "UPDATE",
+            description: `Transferiu ${tCount} ingresso(s), ${sCount} venda(s) do bar e ${eCount} saída(s) de "${fromEvt?.title}" (${fromEvt?.date}) para "${toEvt?.title}" (${toEvt?.date})`,
+            eventId: moveToId
+          });
+          showToast(`Pronto! ${tCount + sCount + eCount} lançamento(s) transferido(s) para ${toEvt?.date.split("-").reverse().join("/")}!`);
+        } finally {
+          setMovingRecords(false);
+        }
+      };
+
       // Estado Novo Login
       const [uName, setUName] = useState("");
       const [uEmail, setUEmail] = useState("");
@@ -4431,6 +4523,52 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
               })}
             </div>
           </div>
+
+          {/* 4. TRANSFERIR LANÇAMENTOS ENTRE BAILES (CORREÇÃO DE DATA) */}
+          {events.length >= 2 && (
+            <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-500/40 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
+              <div>
+                <span className="text-[11px] font-black uppercase text-amber-700 dark:text-amber-400">Ferramenta de Correção</span>
+                <h2 className="text-base font-black text-slate-900 dark:text-white">Transferir Ingressos e Vendas para Outro Baile</h2>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Lançou a portaria ou o bar na data errada (ex: no dia 06/12 em vez de 29/11)? Mova todos os lançamentos de um baile para o outro abaixo:
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Tirar do Baile (Errado):</label>
+                  <select value={moveFromId} onChange={e => setMoveFromId(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold">
+                    {events.map(ev => {
+                      const totalItens = tickets.filter(t => t.eventId === ev.id).length + barSales.filter(s => s.eventId === ev.id).length + variableExpenses.filter(v => v.eventId === ev.id).length;
+                      return (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.date.split("-").reverse().join("/")} — {ev.title} ({totalItens} lanç.)
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Mover para o Baile (Correto):</label>
+                  <select value={moveToId} onChange={e => setMoveToId(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-emerald-500 rounded-xl px-3 py-2 text-xs font-bold">
+                    {events.map(ev => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.date.split("-").reverse().join("/")} — {ev.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={movingRecords}
+                  onClick={handleMoveEventRecords}
+                  className="py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-white font-black text-xs shadow-sm"
+                >
+                  {movingRecords ? "Transferindo..." : "⇄ Transferir Lançamentos Agora"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       );
     }
