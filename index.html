@@ -994,7 +994,6 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       }, [events, contextFilter]);
 
       const lowStockItems = useMemo(() => inventory.filter(item => item.stock <= item.minStock), [inventory]);
-      const activeWaitersCount = useMemo(() => waiterLoads.filter(l => l.eventId === activeEvent.id && l.status === "ACTIVE").length, [waiterLoads, activeEvent.id]);
 
       const navItems = useMemo(() => {
         if (currentUser.role === "OPERADOR_PORTARIA") {
@@ -1003,7 +1002,6 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         if (currentUser.role === "OPERADOR_BAR") {
           return [
             { id: "bar", label: "Bar PDV Turbo", icon: "beer" },
-            { id: "garcons", label: "Garçons Pista", icon: "user-check", badge: activeWaitersCount },
             { id: "estoque", label: "Estoque & Doses", icon: "package", badge: lowStockItems.length }
           ];
         }
@@ -1011,7 +1009,6 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           { id: "dashboard", label: "Painel Geral", icon: "layout-dashboard" },
           { id: "portaria", label: "Portaria", icon: "ticket" },
           { id: "bar", label: "Bar PDV", icon: "beer" },
-          { id: "garcons", label: "Garçons Pista", icon: "user-check", badge: activeWaitersCount },
           { id: "estoque", label: "Estoque", icon: "package", badge: lowStockItems.length },
           { id: "cardapio", label: "Editar Cardápio", icon: "sliders-horizontal" },
           { id: "despesas", label: "Despesas Fixas", icon: "building-2" },
@@ -1020,7 +1017,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           { id: "apresentacao", label: "Apresentação (Dona)", icon: "presentation" },
           { id: "arquitetura", label: "SQL & Conexão", icon: "database" }
         ];
-      }, [currentUser, lowStockItems.length, activeWaitersCount]);
+      }, [currentUser, lowStockItems.length]);
 
       // TELA DE LOGIN REAL QUANDO ESTÁ NO MODO SUPABASE SEM SESSÃO ATIVA
       if (mode === "SUPABASE" && !sbSession) {
@@ -1258,34 +1255,13 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                 setInventory={setInventory}
                 barSales={barSales}
                 setBarSales={setBarSales}
+                staff={staff}
                 currentUser={currentUser}
                 onUpdateFloat={(val) => handleUpdateInitialFloat(activeEvent.id, "barInitialFloat", val)}
                 dbSync={dbSync}
                 recordAudit={recordAudit}
                 showToast={showToast}
-                setActiveTab={setActiveTab}
-                activeWaitersCount={activeWaitersCount}
                 lowStockItems={lowStockItems}
-              />
-            )}
-
-            {activeTab === "garcons" && (currentUser.role === "ADMIN" || currentUser.role === "OPERADOR_BAR") && (
-              <GarconsVolantesView
-                activeEvent={activeEvent}
-                barProducts={barProducts}
-                waiters={waiters}
-                setWaiters={setWaiters}
-                staff={staff}
-                waiterLoads={waiterLoads}
-                setWaiterLoads={setWaiterLoads}
-                inventory={inventory}
-                setInventory={setInventory}
-                barSales={barSales}
-                setBarSales={setBarSales}
-                currentUser={currentUser}
-                dbSync={dbSync}
-                recordAudit={recordAudit}
-                showToast={showToast}
               />
             )}
 
@@ -2275,14 +2251,27 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
     // =========================================================================
     function BarPdvView({
       activeEvent, barProducts, inventory, setInventory, barSales, setBarSales,
-      currentUser, onUpdateFloat, dbSync, recordAudit, showToast, setActiveTab, activeWaitersCount
+      staff = [], currentUser, onUpdateFloat, dbSync, recordAudit, showToast
     }) {
       const [catFilter, setCatFilter] = useState("Todos");
       const [cart, setCart] = useState([]);
       const [method, setMethod] = useState("PIX");
+      const [sourceTag, setSourceTag] = useState("Balcão Bar");
       const [cashReceived, setCashReceived] = useState("");
       const [refundTarget, setRefundTarget] = useState(null);
       const [pinInput, setPinInput] = useState("");
+
+      // Garçons escalados neste baile (opcional para marcar em 1 toque no PDV)
+      const eventWaiters = useMemo(() => {
+        return staff.filter(s =>
+          s.eventId === activeEvent.id &&
+          String(s.role || "").toLowerCase().includes("gar")
+        );
+      }, [staff, activeEvent.id]);
+
+      useEffect(() => {
+        setSourceTag("Balcão Bar");
+      }, [activeEvent.id]);
 
       const categories = useMemo(() => ["Todos", ...Array.from(new Set(barProducts.filter(p => p.active).map(p => p.category)))], [barProducts]);
       const visibleProducts = useMemo(() => {
@@ -2335,7 +2324,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           items: cart,
           total: cartTotal,
           method,
-          sourceTag: "Balcão Bar",
+          sourceTag,
           status: "COMPLETED",
           createdAt: getNowISO(),
           operator: currentUser.name
@@ -2346,12 +2335,13 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         recordAudit({
           module: "Bar",
           action: "CREATE",
-          description: `Venda Bar (${method}): ${cart.map(c => `${c.qty}x ${c.name}`).join(", ")} — ${formatBRL(cartTotal)}`,
+          description: `Venda Bar (${method} • ${sourceTag}): ${cart.map(c => `${c.qty}x ${c.name}`).join(", ")} — ${formatBRL(cartTotal)}`,
           eventId: activeEvent.id,
           newValue: sale
         });
         setCart([]);
         setCashReceived("");
+        setSourceTag("Balcão Bar");
         showToast(`Venda confirmada: ${formatBRL(cartTotal)} (${method})`);
       };
 
@@ -2407,13 +2397,6 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                     </button>
                   ))}
                 </div>
-                <button
-                  onClick={() => setActiveTab("garcons")}
-                  className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Icon name="user-check" size={14} />
-                  Garçons na Pista ({activeWaitersCount})
-                </button>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -2484,6 +2467,43 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                     </button>
                   ))}
                 </div>
+
+                {eventWaiters.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Atendimento (Opcional)</span>
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setSourceTag("Balcão Bar")}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black border ${
+                          sourceTag === "Balcão Bar"
+                            ? "bg-sky-600 border-sky-600 text-white"
+                            : "bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        Balcão
+                      </button>
+                      {eventWaiters.map(w => {
+                        const tag = `Garçom: ${w.name}`;
+                        const active = sourceTag === tag;
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() => setSourceTag(tag)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-black border ${
+                              active
+                                ? "bg-sky-600 border-sky-600 text-white"
+                                : "bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                            }`}
+                          >
+                            {w.name.split(" ")[0]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {method === "DINHEIRO" && cartTotal > 0 && (
                   <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 rounded-xl p-2.5 flex items-center justify-between text-xs">
@@ -2989,6 +3009,56 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       const [newStock, setNewStock] = useState("0");
       const [newMinStock, setNewMinStock] = useState("24");
 
+      // Edição de nome, categoria, unidade e rótulo do fardo
+      const [editingInvId, setEditingInvId] = useState(null);
+      const [editInvName, setEditInvName] = useState("");
+      const [editInvCat, setEditInvCat] = useState("Bebidas");
+      const [editInvUnit, setEditInvUnit] = useState("unid");
+      const [editInvPackSize, setEditInvPackSize] = useState("12");
+      const [editInvPackLabel, setEditInvPackLabel] = useState("");
+
+      const startEditInv = (item) => {
+        setEditingInvId(item.id);
+        setEditInvName(item.name || "");
+        setEditInvCat(item.category || "Bebidas");
+        setEditInvUnit(item.unit || "unid");
+        setEditInvPackSize(String(item.packSize || 1));
+        setEditInvPackLabel(item.packLabel || "");
+      };
+
+      const handleSaveEditInv = (e, item) => {
+        e.preventDefault();
+        if (!editInvName.trim()) return;
+        const nextPackSize = Math.max(1, parseFloat(editInvPackSize) || 1);
+        const nextUnit = editInvUnit.trim() || "unid";
+        const nextPackLabel = editInvPackLabel.trim() || (nextPackSize > 1 ? `fardos c/ ${nextPackSize}` : nextUnit);
+        const updated = {
+          ...item,
+          name: editInvName.trim(),
+          category: editInvCat,
+          unit: nextUnit,
+          packSize: nextPackSize,
+          packLabel: nextPackLabel
+        };
+        setInventory(prev => prev.map(i => i.id === item.id ? updated : i));
+        dbSync("inventory", "update", {
+          name: updated.name,
+          category: updated.category,
+          unit: updated.unit,
+          pack_size: updated.packSize,
+          pack_label: updated.packLabel
+        }, "id", item.id);
+        recordAudit({
+          module: "Estoque",
+          action: "UPDATE",
+          description: `Editou item do estoque: "${item.name}" → "${updated.name}" (${updated.packLabel})`,
+          oldValue: { name: item.name, category: item.category, packLabel: item.packLabel },
+          newValue: { name: updated.name, category: updated.category, packLabel: updated.packLabel }
+        });
+        setEditingInvId(null);
+        showToast(`Item "${updated.name}" atualizado!`);
+      };
+
       // Produtos do cardápio que ainda não estão vinculados a nenhum item do estoque
       const unlinkedProducts = useMemo(() => {
         return barProducts.filter(p => !p.recipe || p.recipe.length === 0);
@@ -3237,68 +3307,130 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
               {filtered.map(item => {
                 const isLow = item.stock <= item.minStock;
                 const packs = Math.floor(item.stock / Math.max(1, item.packSize));
+                const isEditingInv = editingInvId === item.id;
                 return (
                   <div key={item.id} className={`bg-white dark:bg-slate-900 border rounded-2xl p-4 shadow-sm space-y-3 ${
-                    isLow ? "border-red-400 dark:border-red-500/60" : "border-slate-200 dark:border-slate-800"
+                    isEditingInv ? "border-amber-500 ring-2 ring-amber-500/20" : isLow ? "border-red-400 dark:border-red-500/60" : "border-slate-200 dark:border-slate-800"
                   }`}>
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="text-[10px] font-black uppercase text-slate-400">{item.category}</span>
-                        <h3 className="font-black text-sm text-slate-900 dark:text-white">{item.name}</h3>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {isLow && <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black">COMPRAR</span>}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteItem(item)}
-                          title="Excluir item do estoque"
-                          className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-red-600"
-                        >
-                          <Icon name="trash-2" size={13} />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-baseline gap-1.5">
+                    {isEditingInv ? (
+                      <form onSubmit={(e) => handleSaveEditInv(e, item)} className="space-y-2 text-xs">
+                        <div className="font-black text-amber-600 text-[11px] uppercase">Editando Item do Estoque</div>
                         <input
-                          type="number"
-                          min="0"
-                          defaultValue={item.stock}
-                          key={`${item.id}-${item.stock}`}
-                          onBlur={e => setExactStock(item, e.target.value)}
-                          onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
-                          className="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-2 py-1 text-lg font-black font-mono text-slate-900 dark:text-white"
+                          type="text"
+                          required
+                          placeholder="Nome do item"
+                          value={editInvName}
+                          onChange={e => setEditInvName(e.target.value)}
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-bold"
                         />
-                        <span className="text-xs text-slate-500">{item.unit}</span>
-                      </div>
-                      <span className="text-xs font-bold text-amber-600">{packs} {item.packLabel}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-1.5 text-xs">
-                      <span className="font-bold text-slate-500 dark:text-slate-400">Alerta mínimo:</span>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          min="0"
-                          defaultValue={item.minStock}
-                          key={`${item.id}-min-${item.minStock}`}
-                          onBlur={e => setMinStock(item, e.target.value)}
-                          onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
-                          className="w-16 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-0.5 text-xs font-mono font-black text-right text-slate-900 dark:text-white"
-                        />
-                        <span className="text-[11px] text-slate-500">{item.unit}</span>
-                      </div>
-                    </div>
-                    <div className="flex gap-1.5">
-                      <button type="button" onClick={() => adjustStock(item, item.packSize)} className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs">
-                        +{item.packSize} ({item.packLabel.split(" ")[0]})
-                      </button>
-                      <button type="button" onClick={() => adjustStock(item, 1)} className="px-2.5 py-2 rounded-xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-black text-xs">
-                        +1
-                      </button>
-                      <button type="button" onClick={() => adjustStock(item, -item.packSize)} className="px-2.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 font-black text-xs">
-                        -{item.packSize}
-                      </button>
-                    </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <select value={editInvCat} onChange={e => setEditInvCat(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5">
+                            <option>Bebidas</option>
+                            <option>Sem Álcool</option>
+                            <option>Destilados</option>
+                            <option>Gelo & Descartáveis</option>
+                            <option>Cozinha & Janta</option>
+                          </select>
+                          <input
+                            type="text"
+                            placeholder="Unidade (ex: latas, unid)"
+                            value={editInvUnit}
+                            onChange={e => setEditInvUnit(e.target.value)}
+                            className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="number"
+                            min="1"
+                            placeholder="Qtd p/ fardo"
+                            value={editInvPackSize}
+                            onChange={e => setEditInvPackSize(e.target.value)}
+                            className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 font-mono font-bold"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Rótulo (ex: fardos c/ 12)"
+                            value={editInvPackLabel}
+                            onChange={e => setEditInvPackLabel(e.target.value)}
+                            className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5"
+                          />
+                        </div>
+                        <div className="flex gap-1.5 pt-1">
+                          <button type="submit" className="flex-1 py-1.5 rounded-lg bg-emerald-600 text-white font-black">Salvar</button>
+                          <button type="button" onClick={() => setEditingInvId(null)} className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold">Cancelar</button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="text-[10px] font-black uppercase text-slate-400">{item.category}</span>
+                            <h3 className="font-black text-sm text-slate-900 dark:text-white">{item.name}</h3>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {isLow && <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black">COMPRAR</span>}
+                            <button
+                              type="button"
+                              onClick={() => startEditInv(item)}
+                              title="Editar nome e rótulo"
+                              className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-amber-600"
+                            >
+                              <Icon name="pencil" size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteItem(item)}
+                              title="Excluir item do estoque"
+                              className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-red-600"
+                            >
+                              <Icon name="trash-2" size={13} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-baseline gap-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              defaultValue={item.stock}
+                              key={`${item.id}-${item.stock}`}
+                              onBlur={e => setExactStock(item, e.target.value)}
+                              onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
+                              className="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-2 py-1 text-lg font-black font-mono text-slate-900 dark:text-white"
+                            />
+                            <span className="text-xs text-slate-500">{item.unit}</span>
+                          </div>
+                          <span className="text-xs font-bold text-amber-600">{packs} {item.packLabel}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-1.5 text-xs">
+                          <span className="font-bold text-slate-500 dark:text-slate-400">Alerta mínimo:</span>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              defaultValue={item.minStock}
+                              key={`${item.id}-min-${item.minStock}`}
+                              onBlur={e => setMinStock(item, e.target.value)}
+                              onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
+                              className="w-16 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-0.5 text-xs font-mono font-black text-right text-slate-900 dark:text-white"
+                            />
+                            <span className="text-[11px] text-slate-500">{item.unit}</span>
+                          </div>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button type="button" onClick={() => adjustStock(item, item.packSize)} className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs">
+                            +{item.packSize} ({item.packLabel.split(" ")[0]})
+                          </button>
+                          <button type="button" onClick={() => adjustStock(item, 1)} className="px-2.5 py-2 rounded-xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-black text-xs">
+                            +1
+                          </button>
+                          <button type="button" onClick={() => adjustStock(item, -item.packSize)} className="px-2.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 font-black text-xs">
+                            -{item.packSize}
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}
@@ -3320,14 +3452,77 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       const [linkedInvId, setLinkedInvId] = useState("AUTO_NEW");
       const [recipeQty, setRecipeQty] = useState("1");
 
+      // Estado de edição de item existente (nome, rótulo, categoria e preço)
+      const [editingProdId, setEditingProdId] = useState(null);
+      const [editName, setEditName] = useState("");
+      const [editBadge, setEditBadge] = useState("");
+      const [editCategory, setEditCategory] = useState("Cervejas");
+      const [editPrice, setEditPrice] = useState("");
+      const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+
+      const startEditProd = (prod) => {
+        setEditingProdId(prod.id);
+        setConfirmDeleteId(null);
+        setEditName(prod.name || "");
+        setEditBadge(prod.badge || "");
+        setEditCategory(prod.category || "Cervejas");
+        setEditPrice(String(prod.price ?? 0));
+      };
+
+      const handleSaveEditProd = (e, prod) => {
+        e.preventDefault();
+        const parsedPrice = parseFloat(String(editPrice).replace(",", "."));
+        if (!editName.trim() || isNaN(parsedPrice) || parsedPrice < 0) return;
+
+        const updated = {
+          ...prod,
+          name: editName.trim(),
+          badge: editBadge.trim() || editCategory,
+          category: editCategory,
+          price: Number(parsedPrice.toFixed(2))
+        };
+        setBarProducts(prev => prev.map(p => p.id === prod.id ? updated : p));
+        dbSync("bar_products", "update", {
+          name: updated.name,
+          badge: updated.badge,
+          category: updated.category,
+          price: updated.price
+        }, "id", prod.id);
+        recordAudit({
+          module: "Bar",
+          action: "UPDATE",
+          description: `Editou item do cardápio: "${prod.name}" → "${updated.name}" (Rótulo: ${updated.badge}, Preço: ${formatBRL(updated.price)})`,
+          oldValue: { name: prod.name, badge: prod.badge, category: prod.category, price: prod.price },
+          newValue: { name: updated.name, badge: updated.badge, category: updated.category, price: updated.price }
+        });
+        setEditingProdId(null);
+        showToast(`Produto "${updated.name}" atualizado!`);
+      };
+
+      const handleDeleteProd = (prod) => {
+        setBarProducts(prev => prev.filter(p => p.id !== prod.id));
+        dbSync("bar_products", "delete", null, "id", prod.id);
+        recordAudit({
+          module: "Bar",
+          action: "DELETE",
+          description: `Excluiu item do cardápio: ${prod.name}`,
+          oldValue: prod
+        });
+        setConfirmDeleteId(null);
+        showToast(`${prod.name} removido do cardápio.`, "info");
+      };
+
       const handleAddProduct = async (e) => {
         e.preventDefault();
         const val = parseFloat(String(price).replace(",", "."));
-        if (!name.trim() || !val || val <= 0) return;
+        if (!name.trim() || isNaN(val) || val < 0) {
+          showToast("Informe nome e preço válidos.", "error");
+          return;
+        }
 
         let recipe = [];
         if (autoStock) {
-          const qtyToDeduct = Math.max(0.01, parseFloat(String(recipeQty).replace(",", ".")) || 1);
+          const qtyToDeduct = Math.max(0.1, parseFloat(String(recipeQty).replace(",", ".")) || 1);
           if (linkedInvId === "AUTO_NEW") {
             const invId = `inv-${Date.now()}`;
             const packSize = category === "Cervejas" || category === "Sem Álcool" ? 12 : 1;
@@ -3354,7 +3549,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           id: `prod-${Date.now()}`,
           name: name.trim(),
           category,
-          price: val,
+          price: Number(val.toFixed(2)),
           badge: badge.trim() || category,
           active: true,
           requiresSealedBottle: false,
@@ -3424,35 +3619,104 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {barProducts.map(prod => {
               const hasStockLink = prod.recipe && prod.recipe.length > 0;
+              const isEditing = editingProdId === prod.id;
               return (
-                <div key={prod.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase">{prod.category}</span>
-                      {hasStockLink ? (
-                        <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-300 text-[9px] font-black">📦 ESTOQUE OK</span>
-                      ) : (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[9px] font-black">SEM ESTOQUE</span>
-                      )}
+                <div key={prod.id} className={`bg-white dark:bg-slate-900 border rounded-2xl p-3.5 shadow-sm ${
+                  isEditing ? "border-amber-500 ring-2 ring-amber-500/20" : "border-slate-200 dark:border-slate-800"
+                }`}>
+                  {isEditing ? (
+                    <form onSubmit={(e) => handleSaveEditProd(e, prod)} className="space-y-2.5 text-xs">
+                      <div className="font-black text-amber-600 text-[11px] uppercase">Editando Item do Cardápio</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Nome do Produto</label>
+                          <input type="text" required value={editName} onChange={e => setEditName(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 font-bold" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Rótulo / Etiqueta (ex: 350ml, Balde)</label>
+                          <input type="text" placeholder="Ex: Lata 350ml" value={editBadge} onChange={e => setEditBadge(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5" />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Categoria</label>
+                          <select value={editCategory} onChange={e => setEditCategory(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5">
+                            <option>Cervejas</option>
+                            <option>Sem Álcool</option>
+                            <option>Combos & Doses</option>
+                            <option>Cozinha & Porções</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Preço (R$)</label>
+                          <input type="text" inputMode="decimal" required value={editPrice} onChange={e => setEditPrice(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-emerald-500 rounded-lg px-2.5 py-1.5 font-mono font-black" />
+                        </div>
+                      </div>
+                      <div className="flex gap-1.5 pt-1">
+                        <button type="submit" className="flex-1 py-1.5 rounded-lg bg-emerald-600 text-white font-black">Salvar Alterações</button>
+                        <button type="button" onClick={() => setEditingProdId(null)} className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold">Cancelar</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold text-slate-400 uppercase">{prod.category}</span>
+                          {prod.badge && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[9px] font-black">
+                              {prod.badge}
+                            </span>
+                          )}
+                          {hasStockLink ? (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-300 text-[9px] font-black">📦 ESTOQUE OK</span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 text-[9px] font-black">SEM ESTOQUE</span>
+                          )}
+                        </div>
+                        <div className="font-black text-sm truncate mt-0.5">{prod.name}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          step="0.5"
+                          defaultValue={prod.price}
+                          key={`${prod.id}-${prod.price}`}
+                          onBlur={e => handleUpdatePrice(prod, e.target.value)}
+                          className="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-2 py-1.5 text-xs font-mono font-black text-right"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => startEditProd(prod)}
+                          title="Editar nome e rótulo"
+                          className="p-1.5 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 hover:bg-amber-200"
+                        >
+                          <Icon name="pencil" size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleActive(prod)}
+                          className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black ${prod.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}
+                        >
+                          {prod.active ? "ATIVO" : "OCULTO"}
+                        </button>
+                        {confirmDeleteId === prod.id ? (
+                          <div className="flex items-center gap-1">
+                            <button type="button" onClick={() => handleDeleteProd(prod)} className="px-2 py-1.5 rounded-lg bg-red-600 text-white font-black text-[10px]">Sim</button>
+                            <button type="button" onClick={() => setConfirmDeleteId(null)} className="px-2 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold text-[10px]">Não</button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(prod.id)}
+                            title="Excluir produto"
+                            className="p-1.5 rounded-xl bg-red-100 dark:bg-red-500/20 text-red-600 dark:text-red-400"
+                          >
+                            <Icon name="trash-2" size={14} />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="font-black text-sm truncate mt-0.5">{prod.name}</div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <input
-                      type="number"
-                      step="0.5"
-                      defaultValue={prod.price}
-                      onBlur={e => handleUpdatePrice(prod, e.target.value)}
-                      className="w-20 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-2 py-1.5 text-xs font-mono font-black text-right"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleToggleActive(prod)}
-                      className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black ${prod.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}
-                    >
-                      {prod.active ? "ATIVO" : "OCULTO"}
-                    </button>
-                  </div>
+                  )}
                 </div>
               );
             })}
