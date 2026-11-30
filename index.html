@@ -3252,11 +3252,14 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       const [uRole, setURole] = useState("OPERADOR_PORTARIA");
       const [creatingUser, setCreatingUser] = useState(false);
 
-      // Estado Nova Diária / Escala
+      // Estado Nova Diária / Escala (com seletor próprio de baile + cópia de equipe)
+      const [staffEventId, setStaffEventId] = useState(activeEvent.id);
+      const [copySourceId, setCopySourceId] = useState("");
       const [sName, setSName] = useState("");
       const [sRole, setSRole] = useState("Garçom Pista");
       const [sRate, setSRate] = useState("");
       const [sPix, setSPix] = useState("");
+      const staffSectionRef = useRef(null);
 
       // Estado Novo Baile (com 2 Bandas)
       const [eTitle, setETitle] = useState("");
@@ -3274,7 +3277,34 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
       const [editPrice, setEditPrice] = useState("");
       const [confirmDeleteEventId, setConfirmDeleteEventId] = useState(null);
 
-      const eventStaff = useMemo(() => staff.filter(s => s.eventId === activeEvent.id), [staff, activeEvent.id]);
+      useEffect(() => {
+        if (activeEvent?.id) setStaffEventId(activeEvent.id);
+      }, [activeEvent?.id]);
+
+      const selectedStaffEvent = useMemo(() => {
+        return events.find(e => e.id === staffEventId) || activeEvent;
+      }, [events, staffEventId, activeEvent]);
+
+      const eventStaff = useMemo(() => {
+        return staff.filter(s => s.eventId === selectedStaffEvent.id);
+      }, [staff, selectedStaffEvent.id]);
+
+      const eventStaffTotal = useMemo(() => {
+        return eventStaff.reduce((acc, s) => acc + (Number(s.dailyRate) || 0), 0);
+      }, [eventStaff]);
+
+      // Outros bailes que já possuem equipe cadastrada (para copiar com 1 clique)
+      const eventsWithStaffToCopy = useMemo(() => {
+        return events.filter(ev => ev.id !== selectedStaffEvent.id && staff.some(s => s.eventId === ev.id));
+      }, [events, staff, selectedStaffEvent.id]);
+
+      useEffect(() => {
+        if (eventsWithStaffToCopy.length > 0 && !eventsWithStaffToCopy.some(e => e.id === copySourceId)) {
+          setCopySourceId(eventsWithStaffToCopy[eventsWithStaffToCopy.length - 1].id);
+        } else if (eventsWithStaffToCopy.length === 0) {
+          setCopySourceId("");
+        }
+      }, [eventsWithStaffToCopy, copySourceId]);
 
       const handleCreateLogin = async (e) => {
         e.preventDefault();
@@ -3282,19 +3312,25 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           showToast("Preencha nome, e-mail e senha (mínimo 6 caracteres).", "error");
           return;
         }
-        if (mode !== "SUPABASE" || !sbConfig.url || !sbConfig.anonKey) {
-          const mockNew = { id: `usr-${Date.now()}`, full_name: uName.trim(), role: uRole, active: true };
-          setUsersProfile(prev => [mockNew, ...prev]);
+        if (mode !== "SUPABASE" || !sbConfig.url || !sbConfig.anonKey || !window.supabase) {
+          const fakeId = `usr-demo-${Date.now()}`;
+          const demoProfile = {
+            id: fakeId,
+            full_name: uName.trim(),
+            name: uName.trim(),
+            role: uRole,
+            admin_pin: uRole === "ADMIN" ? "1234" : null,
+            active: true
+          };
+          setUsersProfile(prev => [demoProfile, ...prev]);
           setUName(""); setUEmail(""); setUPass("");
-          showToast("Usuário criado no Modo Demo!");
+          showToast(`Usuário ${demoProfile.full_name} criado no Modo Demo!`);
           return;
         }
-
         setCreatingUser(true);
         try {
-          // Cliente secundário sem persistir sessão para não deslogar a Admin
           const tempClient = window.supabase.createClient(sbConfig.url, sbConfig.anonKey, {
-            auth: { persistSession: false, autoRefreshToken: false }
+            auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
           });
           const { data, error } = await tempClient.auth.signUp({
             email: uEmail.trim(),
@@ -3302,8 +3338,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           });
           if (error) throw error;
           const uid = data?.user?.id;
-          if (!uid) throw new Error("Usuário não retornou ID.");
-
+          if (!uid) throw new Error("Usuário não retornado pelo Supabase.");
           const profileRow = {
             id: uid,
             full_name: uName.trim(),
@@ -3347,7 +3382,7 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         if (!sName.trim() || !rate) return;
         const created = {
           id: `stf-${Date.now()}`,
-          eventId: activeEvent.id,
+          eventId: selectedStaffEvent.id,
           name: sName.trim(),
           role: sRole,
           dailyRate: rate,
@@ -3356,9 +3391,55 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
         };
         setStaff(prev => [...prev, created]);
         dbSync("staff_schedules", "insert", mappers.staffToDb(created));
-        recordAudit({ module: "Equipe", action: "CREATE", description: `Adicionou ${created.name} (${sRole}) — Diária ${formatBRL(rate)}`, eventId: activeEvent.id, newValue: created });
+        recordAudit({ module: "Equipe", action: "CREATE", description: `Adicionou ${created.name} (${sRole}) em ${selectedStaffEvent.title} — Diária ${formatBRL(rate)}`, eventId: selectedStaffEvent.id, newValue: created });
         setSName(""); setSRate(""); setSPix("");
-        showToast(`${created.name} adicionado à escala!`);
+        showToast(`${created.name} adicionado à escala de ${selectedStaffEvent.date.split("-").reverse().join("/")}!`);
+      };
+
+      const handleCopyStaffFromEvent = () => {
+        if (!copySourceId) return;
+        const sourceStaff = staff.filter(s => s.eventId === copySourceId);
+        if (sourceStaff.length === 0) {
+          showToast("O baile selecionado não possui equipe cadastrada.", "error");
+          return;
+        }
+        const existingKeys = new Set(eventStaff.map(s => `${s.name.trim().toLowerCase()}|${s.role.trim().toLowerCase()}`));
+        const now = Date.now();
+        const copiedList = sourceStaff
+          .filter(s => !existingKeys.has(`${s.name.trim().toLowerCase()}|${s.role.trim().toLowerCase()}`))
+          .map((s, idx) => ({
+            id: `stf-${now}-${idx}-${Math.floor(Math.random() * 1000)}`,
+            eventId: selectedStaffEvent.id,
+            name: s.name,
+            role: s.role,
+            dailyRate: s.dailyRate,
+            pixKey: s.pixKey || "",
+            status: "PENDENTE"
+          }));
+
+        if (copiedList.length === 0) {
+          showToast("Toda a equipe desse baile já está nesta escala!", "info");
+          return;
+        }
+
+        setStaff(prev => [...prev, ...copiedList]);
+        dbSync("staff_schedules", "insert", copiedList.map(mappers.staffToDb));
+        const sourceEvt = events.find(e => e.id === copySourceId);
+        recordAudit({
+          module: "Equipe",
+          action: "CREATE",
+          description: `Copiou ${copiedList.length} funcionário(s) de "${sourceEvt?.title || copySourceId}" para "${selectedStaffEvent.title}"`,
+          eventId: selectedStaffEvent.id,
+          newValue: { copiedCount: copiedList.length }
+        });
+        showToast(`${copiedList.length} funcionário(s) copiado(s)! Agora você pode ajustar quem mudou.`);
+      };
+
+      const handleFocusEventStaff = (evId) => {
+        setStaffEventId(evId);
+        if (staffSectionRef.current) {
+          staffSectionRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
       };
 
       const handleToggleStaffPaid = (stf) => {
@@ -3545,8 +3626,67 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
           </div>
 
           {/* 2. ESCALA & DIÁRIAS DO BAILE */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
-            <h2 className="text-lg font-black">Escala & Diárias ({activeEvent.title})</h2>
+          <div ref={staffSectionRef} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <span className="text-[11px] font-black uppercase text-amber-600">Equipe por Data de Baile</span>
+                <h2 className="text-lg font-black">
+                  Escala & Diárias ({selectedStaffEvent.date.split("-").reverse().join("/")} — {selectedStaffEvent.title})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Escolha abaixo o baile para ver ou montar a equipe daquele dia ({eventStaff.length} escalado(s) • Total: <strong className="font-mono text-slate-800 dark:text-slate-200">{formatBRL(eventStaffTotal)}</strong>).
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedStaffEvent.id}
+                  onChange={e => setStaffEventId(e.target.value)}
+                  className="bg-amber-50 dark:bg-slate-950 border-2 border-amber-400 rounded-xl px-3 py-2 text-xs font-black text-slate-900 dark:text-white"
+                >
+                  {events.map(ev => {
+                    const count = staff.filter(s => s.eventId === ev.id).length;
+                    return (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.date.split("-").reverse().join("/")} ({ev.dayOfWeek}) — {ev.title} [{count} na equipe]
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            </div>
+
+            {eventsWithStaffToCopy.length > 0 && (
+              <div className="bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-500/30 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-sky-900 dark:text-sky-200">
+                  <strong>Equipe parecida com outro baile?</strong> Copie tudo em 1 clique e depois só adicione ou remova quem mudou:
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={copySourceId}
+                    onChange={e => setCopySourceId(e.target.value)}
+                    className="bg-white dark:bg-slate-900 border border-sky-300 dark:border-sky-600 rounded-lg px-2.5 py-1.5 text-xs font-bold"
+                  >
+                    {eventsWithStaffToCopy.map(ev => {
+                      const count = staff.filter(s => s.eventId === ev.id).length;
+                      return (
+                        <option key={ev.id} value={ev.id}>
+                          Baile {ev.date.split("-").reverse().join("/")} — {ev.title} ({count})
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleCopyStaffFromEvent}
+                    className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-black text-xs shadow-sm"
+                  >
+                    📋 Copiar Equipe p/ {selectedStaffEvent.date.split("-").reverse().join("/")}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <form onSubmit={handleAddStaff} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
               <input type="text" required placeholder="Nome do funcionário..." value={sName} onChange={e => setSName(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs" />
               <select value={sRole} onChange={e => setSRole(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs">
@@ -3559,29 +3699,35 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
               </select>
               <input type="number" step="10" required placeholder="Diária R$" value={sRate} onChange={e => setSRate(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold" />
               <input type="text" placeholder="Chave Pix..." value={sPix} onChange={e => setSPix(e.target.value)} className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs" />
-              <button type="submit" className="py-2 px-4 rounded-xl bg-amber-500 text-white font-black text-xs">+ Adicionar na Escala</button>
+              <button type="submit" className="py-2 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-white font-black text-xs">+ Adicionar na Escala</button>
             </form>
 
-            <div className="space-y-2">
-              {eventStaff.map(stf => (
-                <div key={stf.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div>
-                    <div className="font-black text-slate-900 dark:text-white">{stf.name} <span className="font-normal text-slate-500">• {stf.role}</span></div>
-                    {stf.pixKey && <div className="text-[11px] font-mono text-slate-500">Pix: {stf.pixKey}</div>}
+            {eventStaff.length === 0 ? (
+              <div className="py-5 text-center text-xs text-slate-500 bg-slate-50 dark:bg-slate-950 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
+                Nenhuma pessoa escalada ainda para o baile do dia <strong>{selectedStaffEvent.date.split("-").reverse().join("/")}</strong>. Adicione acima ou use o botão <strong>Copiar Equipe</strong>.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {eventStaff.map(stf => (
+                  <div key={stf.id} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-black text-slate-900 dark:text-white">{stf.name} <span className="font-normal text-slate-500">• {stf.role}</span></div>
+                      {stf.pixKey && <div className="text-[11px] font-mono text-slate-500">Pix: {stf.pixKey}</div>}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-black text-sm">{formatBRL(stf.dailyRate)}</span>
+                      {stf.pixKey && (
+                        <button onClick={() => { copyTextSafe(stf.pixKey); showToast("Pix copiado!"); }} className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-800 font-bold">Copiar Pix</button>
+                      )}
+                      <button onClick={() => handleToggleStaffPaid(stf)} className={`px-2.5 py-1 rounded-lg font-black ${stf.status === "PAGO" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
+                        {stf.status}
+                      </button>
+                      <button onClick={() => handleDeleteStaff(stf)} className="p-1.5 rounded-lg bg-red-100 text-red-600"><Icon name="trash-2" size={14} /></button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-black text-sm">{formatBRL(stf.dailyRate)}</span>
-                    {stf.pixKey && (
-                      <button onClick={() => { copyTextSafe(stf.pixKey); showToast("Pix copiado!"); }} className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-800 font-bold">Copiar Pix</button>
-                    )}
-                    <button onClick={() => handleToggleStaffPaid(stf)} className={`px-2.5 py-1 rounded-lg font-black ${stf.status === "PAGO" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
-                      {stf.status}
-                    </button>
-                    <button onClick={() => handleDeleteStaff(stf)} className="p-1.5 rounded-lg bg-red-100 text-red-600"><Icon name="trash-2" size={14} /></button>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* 3. AGENDA DE BAILES */}
@@ -3619,6 +3765,8 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
               {events.map(ev => {
                 const isEditing = editingEventId === ev.id;
                 const bandList = String(ev.band || "").split(/\s*\+\s*/).filter(Boolean);
+                const evStaff = staff.filter(s => s.eventId === ev.id);
+                const evStaffCost = evStaff.reduce((a, s) => a + (Number(s.dailyRate) || 0), 0);
                 return (
                   <div key={ev.id} className={`bg-slate-50 dark:bg-slate-950 border rounded-xl p-3.5 text-xs space-y-2.5 ${
                     isEditing ? "border-amber-500 ring-2 ring-amber-500/20" : "border-slate-200 dark:border-slate-800"
@@ -3644,6 +3792,35 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;`;
                             </div>
                           ))}
                         </div>
+
+                        {/* RESUMO DA EQUIPE ESCALADA NESTE BAILE */}
+                        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-black text-slate-700 dark:text-slate-200">
+                              👥 Equipe ({evStaff.length})
+                            </span>
+                            <span className="font-mono font-bold text-slate-500">{formatBRL(evStaffCost)}</span>
+                          </div>
+                          {evStaff.length === 0 ? (
+                            <p className="text-[11px] text-slate-400">Ninguém escalado para esta data ainda.</p>
+                          ) : (
+                            <div className="flex flex-wrap gap-1">
+                              {evStaff.map(stf => (
+                                <span key={stf.id} className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+                                  {stf.name} ({stf.role.split(" ")[0]})
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleFocusEventStaff(ev.id)}
+                            className="w-full py-1.5 rounded-lg bg-sky-100 dark:bg-sky-500/20 hover:bg-sky-200 text-sky-800 dark:text-sky-300 font-black text-[11px]"
+                          >
+                            Ver / Editar Equipe deste Baile
+                          </button>
+                        </div>
+
                         <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                           <button
                             type="button"
